@@ -1,0 +1,328 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>BODYCAM // SUB-LEVEL B2</title>
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <div id="app"></div>
+
+    <!-- Initial Asset Loading Terminal Overlay (shows real progress for ~40MB GLBs/textures over GitHub Pages) -->
+    <div id="loading-overlay">
+      <div class="overlay-card loading-card">
+        <div class="term-bar">
+          <span class="term-dot amber"></span>
+          <span>AXON-TYPE BODYCAM // SUB-LEVEL B2 // BOOT</span>
+        </div>
+        <h1 class="loading-title">INITIALIZING FEED...</h1>
+        <p id="loading-status" class="loading-status hud-mono">LOADING BASEMENT ASSETS (0 / 12)</p>
+        <div class="loading-track">
+          <div id="loading-bar" class="loading-bar"></div>
+        </div>
+        <div class="loading-sub hud-mono">ESTABLISHING OPTICS · PBR SHADERS · AUDIO ENGINE</div>
+      </div>
+    </div>
+
+    <!-- Compact Performance, GPU, Monster AI & Throwables Diagnostics Readout (Default HIDDEN; Toggle: P) -->
+    <div id="debug-panel" class="hud-mono hidden">
+      <div class="debug-row">
+        <span>FPS: <b id="dbg-fps">--</b></span>
+        <span>PEAK DT: <b id="dbg-maxdt">--</b>ms</span>
+        <span>REFL: <b id="dbg-refl">ENV</b> [R]</span>
+        <span>ZONES: <b id="dbg-zones">0</b></span>
+        <span>SND: <b id="dbg-snd">ON</b> [M]</span>
+      </div>
+      <div class="debug-row debug-monster">
+        <span>MONSTER: <b id="dbg-monster">PATROL / --m</b></span>
+      </div>
+      <div id="dbg-gpu" class="debug-gpu">GPU: detecting...</div>
+      <div id="dbg-impact" class="debug-impact">LAST IMPACT: NONE</div>
+    </div>
+
+    <!-- Tactical Bodycam Feed HUD -->
+    <div id="hud" class="hidden">
+      <!-- Faint Tactical Corner Viewfinder Brackets -->
+      <div class="vf-bracket vf-tl" aria-hidden="true"></div>
+      <div class="vf-bracket vf-tr" aria-hidden="true"></div>
+      <div class="vf-bracket vf-bl" aria-hidden="true"></div>
+      <div class="vf-bracket vf-br" aria-hidden="true"></div>
+
+      <!-- Top-Left: REC + CAM-04/05 + Live Signal Bars + Duo Partner Status -->
+      <div class="hud-top-left hud-mono">
+        <div class="cam-header-row">
+          <span class="rec-indicator"><span class="rec-dot"></span>REC</span>
+          <span class="cam-divider">//</span>
+          <span id="hud-cam-id" class="cam-id">CAM-04</span>
+          <span class="signal-bars" aria-label="Signal Strength">
+            <i class="sig-b1"></i>
+            <i class="sig-b2"></i>
+            <i class="sig-b3"></i>
+            <i class="sig-b4"></i>
+          </span>
+        </div>
+        <div class="cam-subline">AXON-B2 // CHEST MOUNT 1080P</div>
+        <div id="hud-partner-row" class="partner-status-row hidden">
+          <span>PARTNER: <b id="hud-partner-state" class="partner-online">ONLINE</b></span>
+          <span class="status-sep">&middot;</span>
+          <span class="partner-room" id="hud-partner-room">ENTRY HALL</span>
+        </div>
+      </div>
+
+      <!-- Top-Right: Live Date/Time Timestamp + Compact Battery Icon & Audio Indicator -->
+      <div class="hud-top-right hud-mono">
+        <div id="hud-clock" class="hud-timestamp">2026-12-28 02:14:00</div>
+        <div class="battery-widget">
+          <span class="snd-tag">SND: <b id="hud-snd-state">ON</b></span>
+          <span class="status-sep">&middot;</span>
+          <span class="bat-tag">LED [<span id="hud-light-state">ON</span>]</span>
+          <div class="bat-icon-shell" aria-label="Flashlight Battery">
+            <div class="bat-icon-track">
+              <div id="hud-battery-fill" class="bat-icon-fill"></div>
+            </div>
+            <span class="bat-icon-nub"></span>
+          </div>
+          <span id="hud-battery-pct" class="bat-pct">100%</span>
+        </div>
+      </div>
+
+      <!-- Bottom-Left: Compact Status Block + Auto-Fading Stamina Bar -->
+      <div class="hud-bottom-left hud-mono">
+        <div class="status-line-row">
+          <span id="hud-location" class="status-sector">SECTOR: ENTRY HALL</span>
+          <span class="status-sep">&middot;</span>
+          <span>PWR: <b id="hud-power" class="pwr-off">OFF</b></span>
+        </div>
+        <div class="status-line-row status-meta">
+          <span>FUSES: <b id="hud-fuses-installed">0</b>/3 <span class="hud-dim">(+<span id="hud-fuses-held">0</span>)</span></span>
+          <span class="status-sep">&middot;</span>
+          <span>FUEL: <b id="hud-fuel-status">NONE</b></span>
+          <span id="hud-keys-row" class="hud-keys hidden"><span class="status-sep">&middot;</span> KEYS: <b id="hud-keys"></b></span>
+        </div>
+        <div id="hud-objective" class="hud-objective">OBJ: FIND 3 FUSES &amp; FUEL CAN (STORAGE)</div>
+        <div class="stance-stamina-row">
+          <span id="hud-stance" class="stance-label">STAND</span>
+          <div id="stamina-wrap" class="stamina-wrap stamina-full">
+            <div class="stamina-bar">
+              <div id="hud-stamina-fill" class="stamina-fill"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Bottom-Center: Cohesive 6-Slot Monochrome Bodycam Hotbar -->
+      <div id="hotbar" class="hud-mono" aria-label="Inventory Hotbar">
+        <div class="hotbar-slot" data-slot="0">
+          <span class="slot-key">1</span>
+          <svg class="slot-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
+            <rect x="7" y="5" width="10" height="16" rx="1.2" />
+            <path d="M10 3h4v2h-4zM10 10h4M12 8v4M10 16h4" />
+          </svg>
+          <span class="slot-label">BATTERY</span>
+          <span class="slot-badge" id="slot-badge-0">x0</span>
+        </div>
+        <div class="hotbar-slot active" data-slot="1">
+          <span class="slot-key">2</span>
+          <svg class="slot-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
+            <rect x="8" y="4" width="8" height="16" rx="1.5" />
+            <path d="M13 8l-3 4h3l-2 4M8 7h8M8 17h8" />
+          </svg>
+          <span class="slot-label">EMP</span>
+          <span class="slot-badge" id="slot-badge-1">x1</span>
+        </div>
+        <div class="hotbar-slot" data-slot="2">
+          <span class="slot-key">3</span>
+          <svg class="slot-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
+            <path d="M10 3h4v3l3 4v9a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2v-9l3-4V3z" />
+            <path d="M9 13h6" />
+          </svg>
+          <span class="slot-label">BOTTLE</span>
+          <span class="slot-badge" id="slot-badge-2">x0</span>
+        </div>
+        <div class="hotbar-slot" data-slot="3">
+          <span class="slot-key">4</span>
+          <svg class="slot-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
+            <rect x="9" y="3" width="6" height="4" />
+            <rect x="9" y="17" width="6" height="4" />
+            <rect x="8" y="7" width="8" height="10" />
+            <path d="M12 7v10" />
+          </svg>
+          <span class="slot-label">FUSES</span>
+          <span class="slot-badge" id="slot-badge-3">0/3</span>
+        </div>
+        <div class="hotbar-slot" data-slot="4">
+          <span class="slot-key">5</span>
+          <svg class="slot-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
+            <path d="M7 7h7l3 3v10a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1z" />
+            <path d="M8 7V4h5v3M14 5l2-2M9 12l5 5M14 12l-5 5" />
+          </svg>
+          <span class="slot-label">FUEL</span>
+          <span class="slot-badge" id="slot-badge-4">0/1</span>
+        </div>
+        <div class="hotbar-slot" data-slot="5">
+          <span class="slot-key">6</span>
+          <svg class="slot-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
+            <circle cx="8" cy="12" r="3.5" />
+            <path d="M11.5 12H20M16 12v3M19 12v2.5" />
+          </svg>
+          <span class="slot-label">KEYS</span>
+          <span class="slot-badge" id="slot-badge-5">0</span>
+        </div>
+      </div>
+
+      <!-- Bottom-Right: Subtle Keybind Legend -->
+      <div class="hud-bottom-right hud-mono controls-hint">
+        1-6 / WHEEL SLOT &middot; LMB USE/THROW &middot; B RELOAD<br />
+        F LIGHT &middot; E INTERACT &middot; G PING &middot; M MUTE &middot; P DEBUG &middot; R REFL
+      </div>
+
+      <div id="crosshair"></div>
+      <div id="downed-banner" class="hud-mono hidden">DOWNED — AWAITING PARTNER REVIVE [E]</div>
+      <div id="interact-prompt" class="hud-mono hidden"></div>
+      <div id="status-toast" class="hud-mono hidden"></div>
+    </div>
+
+    <!-- Dramatic Escape / Death Fade Curtain -->
+    <div id="escape-fade"></div>
+
+    <!-- Death / K.I.A. Bodycam Terminal Overlay -->
+    <div id="death-overlay" class="hidden">
+      <div class="overlay-card death-card">
+        <div class="term-bar">
+          <span class="term-dot red"></span>
+          <span>AXON-TYPE BODYCAM // CAM-04 // CARRIER LOST</span>
+        </div>
+        <h1 class="death-title">SIGNAL LOST — K.I.A.</h1>
+        <p class="overlay-subtitle">
+          Vital signs flatlined on Sub-Level B2. Hostile entity intercepted operator before extraction.
+        </p>
+        <div class="escape-stats death-stats hud-mono">
+          <div class="stat-row"><span>DEPLOYMENT</span><b id="death-stat-mode">SOLO</b></div>
+          <div class="stat-row"><span>TIME SURVIVED</span><b id="death-stat-time">00:00</b></div>
+          <div class="stat-row"><span>SECTOR</span><b id="death-stat-sector">CORRIDOR</b></div>
+          <div class="stat-row"><span>GEN FUSES</span><b id="death-stat-fuses">0 / 3</b></div>
+          <div class="stat-row"><span>FUEL</span><b id="death-stat-fuel">NONE</b></div>
+          <div class="stat-row"><span>POWER</span><b id="death-stat-power">OFFLINE</b></div>
+          <div class="stat-row"><span>CAUSE</span><b class="cause-hostile">HOSTILE ENTITY</b></div>
+        </div>
+        <div class="end-actions">
+          <button id="death-play-again-btn" type="button" class="play-again-btn death-btn hud-mono">PLAY AGAIN</button>
+          <button id="death-leave-btn" type="button" class="secondary-btn hud-mono hidden">LEAVE ROOM</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Escape Ending Terminal Overlay -->
+    <div id="escape-overlay" class="hidden">
+      <div class="overlay-card escape-card">
+        <div class="term-bar">
+          <span class="term-dot green"></span>
+          <span>AXON-TYPE BODYCAM // CAM-04 // UPLOAD COMPLETE</span>
+        </div>
+        <h1 class="escape-title">SIGNAL TERMINATED — ESCAPED</h1>
+        <p class="overlay-subtitle">
+          Emergency power restored to Sub-Level B2. Exit Elevator departed safely to surface level.
+        </p>
+        <div class="escape-stats hud-mono">
+          <div class="stat-row"><span>DEPLOYMENT</span><b id="stat-mode">SOLO</b></div>
+          <div class="stat-row"><span>ELAPSED TIME</span><b id="stat-time">00:00</b></div>
+          <div class="stat-row"><span>GENERATOR FUSES</span><b id="stat-fuses">3 / 3</b></div>
+          <div class="stat-row"><span>GENERATOR FUEL</span><b id="stat-fuel">FILLED</b></div>
+          <div class="stat-row"><span>FACILITY POWER</span><b id="stat-power">ONLINE</b></div>
+          <div class="stat-row"><span>KEYS USED</span><b id="stat-keys">GEN, STR</b></div>
+        </div>
+        <div class="end-actions">
+          <button id="play-again-btn" type="button" class="play-again-btn hud-mono">PLAY AGAIN</button>
+          <button id="escape-leave-btn" type="button" class="secondary-btn hud-mono hidden">LEAVE ROOM</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Bodycam Terminal Lobby / Pause Overlay (SOLO DEPLOY / HOST DUO / JOIN DUO) -->
+    <div id="overlay" class="hidden">
+      <div class="overlay-card lobby-card">
+        <div class="term-bar">
+          <span id="lobby-term-dot" class="term-dot red"></span>
+          <span id="lobby-term-text">AXON-TYPE BODYCAM // SUB-LEVEL B2 // STANDBY</span>
+        </div>
+        <h1 id="overlay-title">SUB-LEVEL B2</h1>
+        <p id="overlay-subtitle">
+          Locate keys, 3 fuses, and a Fuel Can to start the basement Generator, restore facility power, and escape via the Exit Elevator.
+        </p>
+
+        <!-- Primary Deployment Mode Buttons (Visible on Initial Lobby) -->
+        <div id="lobby-main-actions" class="lobby-actions">
+          <button id="btn-solo-deploy" type="button" class="term-btn primary-btn hud-mono">SOLO DEPLOY</button>
+          <div class="duo-btn-row">
+            <button id="btn-host-duo" type="button" class="term-btn hud-mono">HOST DUO</button>
+            <button id="btn-join-duo" type="button" class="term-btn hud-mono">JOIN DUO</button>
+          </div>
+        </div>
+
+        <!-- Pause Mode Actions (Visible Only When Paused Mid-Run) -->
+        <div id="lobby-pause-actions" class="lobby-actions hidden">
+          <button id="btn-resume-feed" type="button" class="term-btn primary-btn hud-mono">RESUME FEED</button>
+          <button id="btn-pause-leave" type="button" class="secondary-btn hud-mono hidden">LEAVE DUO ROOM</button>
+        </div>
+
+        <!-- HOST DUO Room Panel -->
+        <div id="host-panel" class="coop-panel hidden hud-mono">
+          <div class="coop-code-box">
+            <span class="coop-label">ROOM CODE</span>
+            <b id="host-room-code" class="coop-code">HOSP-----</b>
+            <button id="btn-copy-invite" type="button" class="mini-btn hud-mono">COPY INVITE LINK</button>
+          </div>
+          <div id="host-status" class="coop-status">INITIALIZING P2P ROOM...</div>
+          <div class="coop-panel-btns">
+            <button id="btn-host-start" type="button" class="term-btn primary-btn hud-mono">DEPLOY MISSION</button>
+            <button id="btn-host-cancel" type="button" class="secondary-btn hud-mono">BACK</button>
+          </div>
+        </div>
+
+        <!-- JOIN DUO Room Panel -->
+        <div id="join-panel" class="coop-panel hidden hud-mono">
+          <div class="join-input-row">
+            <input
+              id="join-code-input"
+              type="text"
+              maxlength="11"
+              placeholder="HOSP-XXXX"
+              autocomplete="off"
+              spellcheck="false"
+              class="code-input hud-mono"
+            />
+            <button id="btn-join-connect" type="button" class="term-btn primary-btn hud-mono">CONNECT</button>
+          </div>
+          <div id="join-status" class="coop-status">ENTER PARTNER ROOM CODE</div>
+          <div class="coop-panel-btns">
+            <button id="btn-join-cancel" type="button" class="secondary-btn hud-mono">BACK</button>
+          </div>
+        </div>
+
+        <div class="overlay-controls">
+          <span><b>WASD</b> Move</span>
+          <span><b>SHIFT</b> Sprint</span>
+          <span><b>C / CTRL</b> Crouch</span>
+          <span><b>F</b> Flashlight</span>
+          <span><b>E</b> Interact / Revive</span>
+          <span><b>G</b> Tactical Ping</span>
+          <span><b>1-6 / WHEEL</b> Slots</span>
+          <span><b>LMB</b> Use / Throw</span>
+          <span><b>B</b> Reload</span>
+          <span><b>M</b> Mute</span>
+          <span><b>P</b> Debug</span>
+        </div>
+
+        <div class="credits-footer">
+          <button id="btn-credits-toggle" type="button" class="credits-toggle hud-mono">ASSET CREDITS</button>
+          <div id="credits-box" class="credits-box hidden hud-mono">
+            Medicine Cupboard: Medical Modeller (CC Attribution) &middot; Floor Tiles 06: Poly Haven (CC0) &middot; Additional Sketchfab/local 3D assets &amp; MIT libs (Three.js, PeerJS) — see CREDITS.md
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
