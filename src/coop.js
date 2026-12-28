@@ -4,29 +4,59 @@ import Peer from 'peerjs';
  * Free PeerJS WebRTC P2P Duo Co-op Layer (Host-Authoritative, Zero Rented Server)
  * - SOLO mode never instantiates PeerJS (100% offline/local).
  * - Readable 4-char uppercase room codes (HOSP-XXXX -> PeerJS ID `uj-bodycam-xxxx`).
- * - Public STUN servers + commented optional TURN relay placeholder for strict NATs.
+ * - Public STUN + Free OpenRelay TURN servers (UDP/TCP/TLS on ports 80 & 443) to traverse
+ *   strict/symmetric CG-NAT routers, mobile hotspots, and ISP firewalls.
+ * - Automatic TURN-relay fallback retry if direct P2P ICE fails or stalls.
  * - ~18-20 Hz throttled state snapshots + immediate reliable discrete game events.
  */
 
 const PEER_ID_PREFIX = 'uj-bodycam-';
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // omits ambiguous 0/O/1/I
 const SNAPSHOT_INTERVAL_MS = 52; // ~19.2 Hz
-const CONNECT_TIMEOUT_MS = 12000;
+const DIRECT_STALL_FALLBACK_MS = 10000; // Auto-switch to forced TURN relay if direct stalls > 10s
+const CONNECT_TIMEOUT_MS = 26000;
 
-const ICE_CONFIG = {
-  iceServers: [
-    { urls: 'stun:stun.l.google.com:19302' },
-    { urls: 'stun:stun1.l.google.com:19302' },
-    { urls: 'stun:stun2.l.google.com:19302' },
-    { urls: 'stun:stun.cloudflare.com:3478' },
-    // Optional TURN relay placeholder for strict symmetric/campus/mobile NATs:
-    // {
-    //   urls: 'turn:your-turn-server.example.com:3478',
-    //   username: 'your-username',
-    //   credential: 'your-password',
-    // },
-  ],
-};
+const ICE_SERVERS = [
+  // Fast global STUN servers for direct P2P when NAT allows
+  { urls: 'stun:stun.l.google.com:19302' },
+  { urls: 'stun:stun1.l.google.com:19302' },
+  { urls: 'stun:stun.cloudflare.com:3478' },
+  { urls: 'stun:openrelay.metered.ca:80' },
+  // Free public OpenRelay TURN servers (UDP + TCP + TLS on 80/443) for strict/symmetric NATs
+  {
+    urls: 'turn:openrelay.metered.ca:80',
+    username: 'openrelayproject',
+    credential: 'openrelayproject',
+  },
+  {
+    urls: 'turn:openrelay.metered.ca:80?transport=tcp',
+    username: 'openrelayproject',
+    credential: 'openrelayproject',
+  },
+  {
+    urls: 'turn:openrelay.metered.ca:443',
+    username: 'openrelayproject',
+    credential: 'openrelayproject',
+  },
+  {
+    urls: 'turn:openrelay.metered.ca:443?transport=tcp',
+    username: 'openrelayproject',
+    credential: 'openrelayproject',
+  },
+  {
+    urls: 'turns:openrelay.metered.ca:443',
+    username: 'openrelayproject',
+    credential: 'openrelayproject',
+  },
+];
+
+function buildRtcConfig(forceRelay = false) {
+  return {
+    iceServers: ICE_SERVERS,
+    iceCandidatePoolSize: 4,
+    iceTransportPolicy: forceRelay ? 'relay' : 'all',
+  };
+}
 
 export function generateRoomCode(len = 4) {
   let out = '';
@@ -65,7 +95,9 @@ export function createCoopNetwork({ onStatus, onSnapshot, onEvent, onPartnerLink
   let connected = false;
   let lastSnapshotSentAt = 0;
   let connectTimer = null;
+  let relayFallbackTimer = null;
   let idRetries = 0;
+  let usedRelayFallback = false;
 
   function emitStatus(state, message) {
     if (typeof onStatus === 'function') {
@@ -81,15 +113,19 @@ export function createCoopNetwork({ onStatus, onSnapshot, onEvent, onPartnerLink
     }
   }
 
-  function clearConnectTimer() {
+  function clearTimers() {
     if (connectTimer) {
       window.clearTimeout(connectTimer);
       connectTimer = null;
     }
+    if (relayFallbackTimer) {
+      window.clearTimeout(relayFallbackTimer);
+      relayFallbackTimer = null;
+    }
   }
 
   function cleanup() {
-    clearConnectTimer();
+    clearTimers();
     connected = false;
     if (conn) {
       try {
@@ -109,14 +145,99 @@ export function createCoopNetwork({ onStatus, onSnapshot, onEvent, onPartnerLink
     }
   }
 
-  function attachConnection(dataConn) {
+  function monitorIceState(dataConn, targetPeerId) {
+    const pc = dataConn.peerConnection;
+    if (!pc) return;
+
+    pc.addEventListener('iceconnectionstatechange', () => {
+      if (connected || !conn || conn !== dataConn) return;
+      const ice = pc.iceConnectionState;
+      if (ice === 'checking') {
+        emitStatus(
+          'CONNECTING',
+          usedRelayFallback
+            ? `RELAYING THROUGH TURN 443 (${formatRoomCode(roomCode)})...`
+            : `NEGOTIATING P2P / TURN (${formatRoomCode(roomCode)})...`
+        );
+      } else if (ice === 'failed' && role === 'guest' && !usedRelayFallback) {
+        triggerGuestRelayRetry(targetPeerId);
+      }
+    });
+  }
+
+  function triggerGuestRelayRetry(targetPeerId) {
+    if (connected || role !== 'guest' || usedRelayFallback) return;
+    usedRelayFallback = true;
+    if (relayFallbackTimer) {
+      window.clearTimeout(relayFallbackTimer);
+      relayFallbackTimer = null;
+    }
+
+    emitStatus('CONNECTING', `DIRECT P2P BLOCKED — RETRYING VIA TURN RELAY...`);
+
+    if (conn) {
+      try {
+        conn.close();
+      } catch {
+        // Ignore
+      }
+      conn = null;
+    }
+    if (peer) {
+      try {
+        peer.destroy();
+      } catch {
+        // Ignore
+      }
+      peer = null;
+    }
+
+    try {
+      peer = new Peer({
+        debug: 0,
+        pingInterval: 5000,
+        config: buildRtcConfig(true), // Force TURN relay (TCP/TLS 443)
+      });
+    } catch {
+      emitStatus('ERROR', 'WEBRTC RELAY INIT FAILED');
+      return;
+    }
+
+    peer.on('open', () => {
+      if (!peer || connected) return;
+      const relayConn = peer.connect(targetPeerId, {
+        reliable: true,
+        serialization: 'json',
+      });
+      attachConnection(relayConn, targetPeerId);
+    });
+
+    peer.on('error', (err) => {
+      clearTimers();
+      console.warn('[Coop] Relay retry error:', err);
+      cleanup();
+      role = 'solo';
+      emitStatus('ERROR', describePeerError(err));
+    });
+  }
+
+  function attachConnection(dataConn, targetPeerId = '') {
     conn = dataConn;
 
+    if (role === 'guest') {
+      // PeerJS creates peerConnection synchronously or shortly after connect()
+      monitorIceState(dataConn, targetPeerId);
+      window.setTimeout(() => {
+        if (!connected && conn === dataConn) monitorIceState(dataConn, targetPeerId);
+      }, 250);
+    }
+
     dataConn.on('open', () => {
-      clearConnectTimer();
+      clearTimers();
       connected = true;
       const partnerCam = role === 'host' ? 'CAM-05' : 'CAM-04';
-      emitStatus('LINKED', `PARTNER LINKED [${partnerCam}]`);
+      const viaTag = usedRelayFallback ? ' [TURN]' : '';
+      emitStatus('LINKED', `PARTNER LINKED [${partnerCam}]${viaTag}`);
       if (typeof onPartnerLinked === 'function') {
         onPartnerLinked(role);
       }
@@ -135,7 +256,7 @@ export function createCoopNetwork({ onStatus, onSnapshot, onEvent, onPartnerLink
       const wasLinked = connected;
       connected = false;
       conn = null;
-      if (role === 'guest') {
+      if (role === 'guest' && wasLinked) {
         emitStatus('DISCONNECTED', 'HOST DISCONNECTED');
       } else if (role === 'host') {
         emitStatus('WAITING', `PARTNER LEFT — WAITING [${formatRoomCode(roomCode)}]`);
@@ -146,10 +267,14 @@ export function createCoopNetwork({ onStatus, onSnapshot, onEvent, onPartnerLink
     });
 
     dataConn.on('error', (err) => {
-      clearConnectTimer();
       console.warn('[Coop] DataConnection error:', err);
+      if (role === 'guest' && !connected && !usedRelayFallback && targetPeerId) {
+        triggerGuestRelayRetry(targetPeerId);
+        return;
+      }
+      clearTimers();
       connected = false;
-      emitStatus('ERROR', 'P2P LINK ERROR — CHECK NETWORK / NAT');
+      emitStatus('ERROR', 'P2P LINK ERROR — CHECK NETWORK / TRY SWITCHING HOST');
     });
   }
 
@@ -157,6 +282,7 @@ export function createCoopNetwork({ onStatus, onSnapshot, onEvent, onPartnerLink
     cleanup();
     role = 'host';
     idRetries = 0;
+    usedRelayFallback = false;
     startHostPeer(sanitizeRoomCode(customCode) || generateRoomCode(4));
   }
 
@@ -168,7 +294,8 @@ export function createCoopNetwork({ onStatus, onSnapshot, onEvent, onPartnerLink
     try {
       peer = new Peer(peerId, {
         debug: 0,
-        config: ICE_CONFIG,
+        pingInterval: 5000,
+        config: buildRtcConfig(false),
       });
     } catch (err) {
       console.warn('[Coop] Peer init failed:', err);
@@ -193,6 +320,7 @@ export function createCoopNetwork({ onStatus, onSnapshot, onEvent, onPartnerLink
         }
         return;
       }
+      emitStatus('CONNECTING', `PARTNER JOINING — NEGOTIATING LINK...`);
       attachConnection(incoming);
     });
 
@@ -208,8 +336,15 @@ export function createCoopNetwork({ onStatus, onSnapshot, onEvent, onPartnerLink
     });
 
     peer.on('disconnected', () => {
-      if (role === 'host' && !connected) {
-        emitStatus('DISCONNECTED', 'SIGNALING DISCONNECTED — RETRY HOST');
+      // Keep Host room alive across brief Wi-Fi/signaling blips while waiting for partner
+      if (role === 'host' && peer && !peer.destroyed) {
+        try {
+          peer.reconnect();
+        } catch {
+          if (!connected) {
+            emitStatus('DISCONNECTED', 'SIGNALING DISCONNECTED — RETRY HOST');
+          }
+        }
       }
     });
   }
@@ -224,13 +359,15 @@ export function createCoopNetwork({ onStatus, onSnapshot, onEvent, onPartnerLink
     cleanup();
     role = 'guest';
     roomCode = clean;
+    usedRelayFallback = false;
     const targetPeerId = `${PEER_ID_PREFIX}${clean.toLowerCase()}`;
-    emitStatus('CONNECTING', `LINKING TO ${formatRoomCode(clean)}...`);
+    emitStatus('CONNECTING', `CONNECTING SIGNALING FOR ${formatRoomCode(clean)}...`);
 
     try {
       peer = new Peer({
         debug: 0,
-        config: ICE_CONFIG,
+        pingInterval: 5000,
+        config: buildRtcConfig(false),
       });
     } catch (err) {
       console.warn('[Coop] Guest Peer init failed:', err);
@@ -238,32 +375,45 @@ export function createCoopNetwork({ onStatus, onSnapshot, onEvent, onPartnerLink
       return false;
     }
 
+    // If direct/auto ICE stalls past 10s, automatically retry forcing TURN 443 relay
+    relayFallbackTimer = window.setTimeout(() => {
+      if (!connected && role === 'guest' && !usedRelayFallback) {
+        triggerGuestRelayRetry(targetPeerId);
+      }
+    }, DIRECT_STALL_FALLBACK_MS);
+
     connectTimer = window.setTimeout(() => {
       if (!connected) {
         cleanup();
         role = 'solo';
-        emitStatus('ERROR', 'CONNECTION TIMED OUT (INVALID CODE OR STRICT NAT)');
+        emitStatus(
+          'ERROR',
+          `TIMED OUT (${formatRoomCode(clean)}) — VERIFY HOST TAB IS OPEN OR SWAP HOST/GUEST`
+        );
       }
     }, CONNECT_TIMEOUT_MS);
 
     peer.on('open', () => {
-      if (!peer) return;
+      if (!peer || connected) return;
+      emitStatus('CONNECTING', `FOUND SIGNALING — LINKING TO ${formatRoomCode(clean)}...`);
       const dataConn = peer.connect(targetPeerId, {
         reliable: true,
         serialization: 'json',
       });
-      attachConnection(dataConn);
+      attachConnection(dataConn, targetPeerId);
     });
 
     peer.on('error', (err) => {
-      clearConnectTimer();
+      clearTimers();
       console.warn('[Coop] Guest Peer error:', err);
       if (err && err.type === 'peer-unavailable') {
         cleanup();
         role = 'solo';
-        emitStatus('ERROR', `INVALID OR UNREACHABLE CODE (${formatRoomCode(clean)})`);
+        emitStatus('ERROR', `ROOM NOT FOUND (${formatRoomCode(clean)}) — CHECK HOST CODE`);
         return;
       }
+      cleanup();
+      role = 'solo';
       emitStatus('ERROR', describePeerError(err));
     });
 
@@ -272,9 +422,9 @@ export function createCoopNetwork({ onStatus, onSnapshot, onEvent, onPartnerLink
 
   function describePeerError(err) {
     const type = err?.type || '';
-    if (type === 'peer-unavailable') return 'INVALID OR UNREACHABLE ROOM CODE';
+    if (type === 'peer-unavailable') return 'ROOM NOT FOUND — CHECK HOST CODE';
     if (type === 'network' || type === 'server-error' || type === 'socket-error') {
-      return 'SIGNALING SERVER UNREACHABLE — CHECK CONNECTION';
+      return 'SIGNALING SERVER UNREACHABLE — CHECK INTERNET';
     }
     if (type === 'browser-incompatible') return 'WEBRTC NOT SUPPORTED BY BROWSER';
     return 'NETWORK LINK ERROR — TRY AGAIN';
@@ -286,6 +436,7 @@ export function createCoopNetwork({ onStatus, onSnapshot, onEvent, onPartnerLink
     cleanup();
     role = 'solo';
     roomCode = '';
+    usedRelayFallback = false;
     emitStatus('IDLE', 'SOLO MODE READY');
     if (wasLinked && typeof onPartnerLeft === 'function') {
       onPartnerLeft(prevRole);
