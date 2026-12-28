@@ -105,6 +105,7 @@ const deathLeaveBtn = document.getElementById('death-leave-btn');
 const urlParams = new URLSearchParams(window.location.search);
 const inspectPreset = urlParams.get('inspect');
 const roomParam = sanitizeRoomCode(urlParams.get('room'));
+const forceRelayParam = urlParams.get('relay') === '1';
 
 // --- Initial Asset Loading Progress Tracker (2 4K textures + 9 GLBs + 1 spider GLTF = 12) ---
 const TOTAL_ASSETS = 12;
@@ -1111,14 +1112,14 @@ btnJoinDuo.addEventListener('click', () => openJoinPanel(roomParam));
 
 btnJoinConnect.addEventListener('click', () => {
   audio.unlock();
-  coop.joinRoom(joinCodeInput.value);
+  coop.joinRoom(joinCodeInput.value, { forceRelayOnly: forceRelayParam });
   updateNetworkDelegate();
 });
 
 joinCodeInput.addEventListener('keydown', (e) => {
   if (e.key === 'Enter') {
     audio.unlock();
-    coop.joinRoom(joinCodeInput.value);
+    coop.joinRoom(joinCodeInput.value, { forceRelayOnly: forceRelayParam });
     updateNetworkDelegate();
   }
 });
