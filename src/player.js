@@ -42,6 +42,7 @@ export function createPlayer({
   getReviveTarget = null,
   onReviveComplete = null,
   onPing = null,
+  onOpenBriefing = null,
 }) {
   camera.rotation.order = 'YXZ';
 
@@ -239,6 +240,10 @@ export function createPlayer({
   let reviveProgress = 0;
   let customSpawnPosition = null;
   let networkDelegate = null;
+  let batteryDrainMult = 1.0;
+  let staminaRegenMult = 1.0;
+  let downedLungeTimer = 0;
+  const DOWNED_LUNGE_DURATION = 0.45;
 
   let activePrompt = '';
   let activePromptLocked = false;
@@ -451,6 +456,16 @@ export function createPlayer({
     networkDelegate = delegate || null;
   }
 
+  function setDifficulty(preset) {
+    if (!preset) return;
+    batteryDrainMult = preset.batteryDrainMult ?? 1.0;
+    staminaRegenMult = preset.staminaRegenMult ?? 1.0;
+  }
+
+  function triggerDownedLunge() {
+    downedLungeTimer = DOWNED_LUNGE_DURATION;
+  }
+
   function releasePointerLock() {
     fallbackActive = false;
     isDraggingLook = false;
@@ -494,6 +509,7 @@ export function createPlayer({
     footstepAccum = 0;
     nervousFlickerAmount = 0;
     jumpscareFlickerMult = 1;
+    downedLungeTimer = 0;
     activePrompt = '';
     activePromptLocked = false;
     activeTarget = null;
@@ -802,6 +818,10 @@ export function createPlayer({
     if (activeTarget.kind === 'elevatorCallPanel') {
       return actions.callElevator();
     }
+    if (activeTarget.kind === 'briefingBoard') {
+      if (typeof onOpenBriefing === 'function') onOpenBriefing();
+      return true;
+    }
     if (activeTarget.kind === 'batteryCharger') {
       if (battery >= 99.5) {
         notify('BATTERY FULL');
@@ -1051,6 +1071,9 @@ export function createPlayer({
     if (map.batteryCharger) {
       considerStation('batteryCharger', map.batteryCharger.worldPos, 2.55);
     }
+    if (map.briefingBoard) {
+      considerStation('briefingBoard', map.briefingBoard.worldPos, 2.65);
+    }
 
     if (bestStation) {
       activeTarget = { kind: bestStation };
@@ -1110,6 +1133,8 @@ export function createPlayer({
         } else {
           activePrompt = `[E] Hold to Recharge Flashlight (${Math.round(battery)}%)`;
         }
+      } else if (bestStation === 'briefingBoard') {
+        activePrompt = '[E] Read Operations Briefing';
       }
       return;
     }
@@ -1170,7 +1195,7 @@ export function createPlayer({
       if (staminaDelay > 0) {
         staminaDelay = Math.max(0, staminaDelay - dt);
       } else {
-        stamina = Math.min(100, stamina + STAMINA_REGEN * dt);
+        stamina = Math.min(100, stamina + STAMINA_REGEN * staminaRegenMult * dt);
         if (staminaExhausted && stamina >= 22) staminaExhausted = false;
       }
     }
@@ -1240,9 +1265,20 @@ export function createPlayer({
     const bobX = Math.cos(bobPhase) * bobAmpX * bobWeight + Math.sin(elapsed * 0.65) * 0.0008;
 
     if (!gameDead) {
+      let lungeShakeX = 0;
+      let lungeShakeY = 0;
+      let lungeRoll = 0;
+      if (downedLungeTimer > 0) {
+        downedLungeTimer = Math.max(0, downedLungeTimer - dt);
+        const lt = downedLungeTimer / DOWNED_LUNGE_DURATION;
+        lungeShakeX = (Math.random() - 0.5) * 0.09 * lt;
+        lungeShakeY = (Math.random() - 0.5) * 0.09 * lt;
+        lungeRoll = Math.sin(lt * Math.PI * 3.5) * 0.24 * lt;
+      }
+
       camera.position.set(
-        position.x + tmpRight.x * bobX,
-        currentEyeHeight + bobY,
+        position.x + tmpRight.x * bobX + lungeShakeX,
+        currentEyeHeight + bobY + lungeShakeY,
         position.z + tmpRight.z * bobX
       );
 
@@ -1250,7 +1286,7 @@ export function createPlayer({
       const bobRoll = Math.cos(bobPhase) * (isSprinting ? 0.0028 : 0.0014) * bobWeight;
       currentRoll += (strafeRoll + bobRoll - currentRoll) * (1 - Math.exp(-12 * dt));
 
-      tmpEuler.set(pitch, yaw, currentRoll, 'YXZ');
+      tmpEuler.set(pitch, yaw, currentRoll + lungeRoll, 'YXZ');
       camera.quaternion.setFromEuler(tmpEuler);
     }
 
@@ -1338,9 +1374,9 @@ export function createPlayer({
       }
     }
 
-    // Flashlight battery drain (paused while charging or reloading)
+    // Flashlight battery drain (paused while charging or reloading, scaled by Difficulty)
     if (active && flashlightOn && battery > 0 && !isChargingAtWall && reloadTimer <= 0) {
-      battery = Math.max(0, battery - BATTERY_DRAIN_PER_SEC * dt);
+      battery = Math.max(0, battery - BATTERY_DRAIN_PER_SEC * batteryDrainMult * dt);
       if (battery <= 0) {
         flashlightOn = false;
         if (audio) audio.playFlashlightClick(false);
@@ -1543,6 +1579,8 @@ export function createPlayer({
     setEscaped,
     setDead,
     setDowned,
+    setDifficulty,
+    triggerDownedLunge,
     setSpawnPosition,
     setNetworkDelegate,
     releasePointerLock,

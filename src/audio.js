@@ -790,7 +790,7 @@ export function createAudioEngine() {
   function playMonsterAttack(pos) {
     if (!ctx || muted) return;
     const now = ctx.currentTime;
-    const dur = 0.92;
+    const dur = 1.12;
 
     // 1) Loud visceral sub-bass impact slam (95Hz -> 22Hz)
     playTone({

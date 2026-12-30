@@ -7,7 +7,14 @@ import { createThrowablesSystem } from './throwables.js';
 import { createBodycamPostFX } from './postfx.js';
 import { createAudioEngine } from './audio.js';
 import { createSpiderMonster } from './monster.js';
-import { createCoopNetwork, formatRoomCode, sanitizeRoomCode } from './coop.js';
+import {
+  createCoopNetwork,
+  formatRoomCode,
+  sanitizeRoomCode,
+  getTurnConfig,
+  saveTurnConfig,
+  clearTurnConfig,
+} from './coop.js';
 import { createRemotePartner, createTacticalPingSystem } from './remotePlayer.js';
 
 // --- DOM References ---
@@ -26,12 +33,31 @@ const btnSoloDeploy = document.getElementById('btn-solo-deploy');
 const btnHostDuo = document.getElementById('btn-host-duo');
 const btnJoinDuo = document.getElementById('btn-join-duo');
 const btnResumeFeed = document.getElementById('btn-resume-feed');
+const btnPauseBriefing = document.getElementById('btn-pause-briefing');
 const btnPauseLeave = document.getElementById('btn-pause-leave');
+const btnOpenBriefing = document.getElementById('btn-open-briefing');
+
+const diffPickerEl = document.getElementById('difficulty-picker');
+const diffDescEl = document.getElementById('diff-desc');
+const diffBtnEls = Array.from(document.querySelectorAll('.diff-btn'));
+
+const btnTurnToggle = document.getElementById('btn-turn-toggle');
+const turnDrawer = document.getElementById('turn-drawer');
+const turnBadgeEl = document.getElementById('turn-badge');
+const turnUrlInput = document.getElementById('turn-url');
+const turnUserInput = document.getElementById('turn-user');
+const turnCredInput = document.getElementById('turn-cred');
+const btnTurnSave = document.getElementById('btn-turn-save');
+const btnTurnClear = document.getElementById('btn-turn-clear');
+
+const briefingOverlayEl = document.getElementById('briefing-overlay');
+const btnBriefingClose = document.getElementById('btn-briefing-close');
 
 const hostPanel = document.getElementById('host-panel');
 const hostRoomCodeEl = document.getElementById('host-room-code');
 const btnCopyInvite = document.getElementById('btn-copy-invite');
 const hostStatusEl = document.getElementById('host-status');
+const hostDiagEl = document.getElementById('host-diag');
 const btnHostStart = document.getElementById('btn-host-start');
 const btnHostCancel = document.getElementById('btn-host-cancel');
 
@@ -39,6 +65,7 @@ const joinPanel = document.getElementById('join-panel');
 const joinCodeInput = document.getElementById('join-code-input');
 const btnJoinConnect = document.getElementById('btn-join-connect');
 const joinStatusEl = document.getElementById('join-status');
+const joinDiagEl = document.getElementById('join-diag');
 const btnJoinCancel = document.getElementById('btn-join-cancel');
 
 const btnCreditsToggle = document.getElementById('btn-credits-toggle');
@@ -46,6 +73,7 @@ const creditsBox = document.getElementById('credits-box');
 
 const hud = document.getElementById('hud');
 const hudCamId = document.getElementById('hud-cam-id');
+const hudDifficultyEl = document.getElementById('hud-difficulty');
 const hudPartnerRow = document.getElementById('hud-partner-row');
 const hudPartnerState = document.getElementById('hud-partner-state');
 const hudPartnerRoom = document.getElementById('hud-partner-room');
@@ -84,6 +112,7 @@ const statusToastEl = document.getElementById('status-toast');
 const escapeFadeEl = document.getElementById('escape-fade');
 const escapeOverlayEl = document.getElementById('escape-overlay');
 const statModeEl = document.getElementById('stat-mode');
+const statDifficultyEl = document.getElementById('stat-difficulty');
 const statTimeEl = document.getElementById('stat-time');
 const statFusesEl = document.getElementById('stat-fuses');
 const statFuelEl = document.getElementById('stat-fuel');
@@ -94,6 +123,7 @@ const escapeLeaveBtn = document.getElementById('escape-leave-btn');
 
 const deathOverlayEl = document.getElementById('death-overlay');
 const deathStatModeEl = document.getElementById('death-stat-mode');
+const deathStatDifficultyEl = document.getElementById('death-stat-difficulty');
 const deathStatTimeEl = document.getElementById('death-stat-time');
 const deathStatSectorEl = document.getElementById('death-stat-sector');
 const deathStatFusesEl = document.getElementById('death-stat-fuses');
@@ -240,7 +270,7 @@ scene.add(ambientLight, hemiLight);
 
 // --- Camera ---
 const BASE_CAMERA_FOV = 72;
-const JUMPSCARE_CAMERA_FOV = 54;
+const JUMPSCARE_CAMERA_FOV = 48;
 const camera = new THREE.PerspectiveCamera(BASE_CAMERA_FOV, window.innerWidth / window.innerHeight, 0.08, 45);
 
 // --- Build Level, Reflector & Core Subsystems ---
@@ -344,18 +374,69 @@ throwables.registerThrowImpactListener((payload) => {
   dbgImpact.textContent = `LAST IMPACT: ${tag} (${x}, ${z}) R=${payload.soundRadius}m`;
 });
 
+// --- 3 Data-Driven Difficulty Presets (Host-selected & synced in Duo Co-op) ---
+const DIFFICULTY_PRESETS = {
+  recruit: {
+    id: 'recruit',
+    label: 'RECRUIT',
+    desc: 'SLOWER ENTITY · LONGER EMP · EXTRA SUPPLIES',
+    speedMult: 0.82,
+    detectMult: 0.8,
+    hearMult: 0.8,
+    empStun: 2.1,
+    empSlow: 5.8,
+    doorBash: 1.45,
+    batteryDrainMult: 0.7,
+    staminaRegenMult: 1.25,
+    glitchMult: 0.85,
+  },
+  operative: {
+    id: 'operative',
+    label: 'OPERATIVE',
+    desc: 'BALANCED SURVIVAL BASELINE',
+    speedMult: 1.0,
+    detectMult: 1.0,
+    hearMult: 1.0,
+    empStun: 1.5,
+    empSlow: 4.5,
+    doorBash: 1.0,
+    batteryDrainMult: 1.0,
+    staminaRegenMult: 1.0,
+    glitchMult: 1.0,
+  },
+  nightmare: {
+    id: 'nightmare',
+    label: 'NIGHTMARE',
+    desc: 'RELENTLESS ENTITY · SCARCE SUPPLIES · HEAVY INTERFERENCE',
+    speedMult: 1.18,
+    detectMult: 1.28,
+    hearMult: 1.28,
+    empStun: 1.1,
+    empSlow: 3.2,
+    doorBash: 0.65,
+    batteryDrainMult: 1.3,
+    staminaRegenMult: 0.85,
+    glitchMult: 1.35,
+  },
+};
+
+let activeDifficulty = DIFFICULTY_PRESETS.operative;
+
 // --- Match & Co-op State ---
 let inMatch = false;
+let briefingOpen = false;
+let briefingOpenedFromMatch = false;
 let escapeTriggered = false;
 let escapeTimer = 0;
 let deathTriggered = false;
 let deathTimer = 0;
 let localDowned = false;
 let localDownedHitFlash = 0;
+let localDownedFovTimer = 0;
 let partnerInElevator = false;
 let localInElevator = false;
 let waitingElevatorToastShown = false;
-const JUMPSCARE_DURATION = 0.95;
+const JUMPSCARE_DURATION = 1.15;
 
 let monster = null;
 
@@ -454,6 +535,7 @@ const player = createPlayer({
     }
   },
   onPing: triggerLocalPing,
+  onOpenBriefing: () => openBriefing(true),
 });
 
 // --- Multi-Target Registry for Spider Monster AI (Host evaluates BOTH Host & Guest!) ---
@@ -554,6 +636,97 @@ map.onPowerRestored((enabled) => {
 // One-time startup GPU program warmup so the very first EMP Flare / Bottle throw compiles ZERO shaders!
 throwables.warmup(renderer, camera);
 
+function applyDifficultyPreset(diffId) {
+  const preset = DIFFICULTY_PRESETS[diffId] || DIFFICULTY_PRESETS.operative;
+  activeDifficulty = preset;
+  monster.setDifficulty(preset);
+  player.setDifficulty(preset);
+  map.applyDifficulty(preset.id);
+
+  if (diffDescEl) diffDescEl.textContent = preset.desc;
+  for (const btn of diffBtnEls) {
+    btn.classList.toggle('active', btn.dataset.diff === preset.id);
+  }
+  if (hudDifficultyEl) {
+    hudDifficultyEl.textContent = preset.label;
+    hudDifficultyEl.className = `diff-badge-${preset.id}`;
+  }
+  if (statDifficultyEl) statDifficultyEl.textContent = preset.label;
+  if (deathStatDifficultyEl) deathStatDifficultyEl.textContent = preset.label;
+}
+applyDifficultyPreset('operative');
+
+for (const btn of diffBtnEls) {
+  btn.addEventListener('click', () => {
+    if (coop.isGuest()) return;
+    applyDifficultyPreset(btn.dataset.diff);
+  });
+}
+
+// --- Operations Briefing Modal (Lobby, [I], Pause Menu, or Entry Hall Wall Board) ---
+function openBriefing(fromMatch = false) {
+  if (briefingOpen || escapeTriggered || deathTriggered) return;
+  briefingOpen = true;
+  briefingOpenedFromMatch = Boolean(fromMatch && inMatch);
+  if (briefingOpenedFromMatch) {
+    player.releasePointerLock();
+    if (!coop.isDuo()) audio.setPaused(true);
+    interactPromptEl.classList.add('hidden');
+  }
+  briefingOverlayEl.classList.remove('hidden');
+}
+
+function closeBriefing() {
+  if (!briefingOpen) return;
+  briefingOpen = false;
+  briefingOverlayEl.classList.add('hidden');
+  if (briefingOpenedFromMatch && inMatch && !escapeTriggered && !deathTriggered) {
+    overlay.classList.add('hidden');
+    hud.classList.remove('hidden');
+    audio.setPaused(false);
+    player.requestPlay();
+  }
+}
+
+btnOpenBriefing.addEventListener('click', () => openBriefing(false));
+btnPauseBriefing.addEventListener('click', () => openBriefing(true));
+btnBriefingClose.addEventListener('click', closeBriefing);
+
+// --- Local-Only NETWORK / TURN Relay Settings Drawer (`localStorage`) ---
+function syncTurnUi() {
+  const cfg = getTurnConfig();
+  if (turnUrlInput) turnUrlInput.value = cfg.url;
+  if (turnUserInput) turnUserInput.value = cfg.username;
+  if (turnCredInput) turnCredInput.value = cfg.credential;
+  const active = Boolean(cfg.url);
+  if (turnBadgeEl) {
+    turnBadgeEl.textContent = active ? 'CUSTOM ACTIVE' : 'NONE';
+    turnBadgeEl.classList.toggle('active', active);
+  }
+}
+syncTurnUi();
+
+btnTurnToggle.addEventListener('click', () => {
+  turnDrawer.classList.toggle('hidden');
+  syncTurnUi();
+});
+
+btnTurnSave.addEventListener('click', () => {
+  const saved = saveTurnConfig({
+    url: turnUrlInput.value,
+    username: turnUserInput.value,
+    credential: turnCredInput.value,
+  });
+  syncTurnUi();
+  showToast(saved.url ? 'CUSTOM TURN RELAY SAVED (LOCAL BROWSER)' : 'CUSTOM TURN CLEARED');
+});
+
+btnTurnClear.addEventListener('click', () => {
+  clearTurnConfig();
+  syncTurnUi();
+  showToast('CUSTOM TURN CLEARED');
+});
+
 // --- Phase 4 Free P2P WebRTC Duo Co-op Networking (`src/coop.js`) ---
 const tmpNetOrigin = new THREE.Vector3();
 const tmpNetDir = new THREE.Vector3();
@@ -565,10 +738,15 @@ function setLocalDowned(flag) {
   if (downedBannerEl) downedBannerEl.classList.toggle('hidden', !localDowned);
   if (localDowned) {
     localDownedHitFlash = 1.0;
+    localDownedFovTimer = 0.45;
+    player.triggerDownedLunge();
     audio.playDownedHit();
     showToast('DOWNED — CRAWL CLEAR & AWAIT PARTNER REVIVE [E]');
   } else {
     localDownedHitFlash = 0;
+    localDownedFovTimer = 0;
+    camera.fov = BASE_CAMERA_FOV;
+    camera.updateProjectionMatrix();
   }
 }
 
@@ -831,6 +1009,7 @@ function handleCoopEvent(type, data = {}) {
   // =========================================================================
   if (coop.isGuest()) {
     if (type === 'FULL_SYNC') {
+      if (data.difficulty) applyDifficultyPreset(data.difficulty);
       if (data.world) map.applyWorldState(data.world);
       if (Array.isArray(data.keys)) {
         for (let i = 0; i < data.keys.length; i++) {
@@ -842,6 +1021,7 @@ function handleCoopEvent(type, data = {}) {
         deployAsGuest();
       }
     } else if (type === 'MATCH_START') {
+      if (data.difficulty) applyDifficultyPreset(data.difficulty);
       if (!inMatch) deployAsGuest();
     } else if (type === 'PICKUP_CLAIMED') {
       const pickup = map.pickups.find((p) => p.id === data.pickupId);
@@ -866,6 +1046,7 @@ function handleCoopEvent(type, data = {}) {
       door.isOpen = Boolean(data.isOpen);
       if (data.action === 'force') {
         door.rattle();
+        monster.triggerRemoteDoorBashAnim();
         audio.playMonsterDoorForce(door.interactPos);
       } else if (data.action === 'unlock') {
         audio.playDoorUnlock(door.interactPos);
@@ -912,7 +1093,12 @@ function handleCoopEvent(type, data = {}) {
       if (typeof data.elapsedSec === 'number') hudElapsedSec = data.elapsedSec;
       triggerDeathSequence();
     } else if (type === 'RESET_GAME') {
-      resetGame({ keepCoop: true, autoDeploy: true });
+      if (data.difficulty) applyDifficultyPreset(data.difficulty);
+      resetGame({
+        keepCoop: true,
+        autoDeploy: true,
+        forcedSpawnIndex: typeof data.spawnIndex === 'number' ? data.spawnIndex : null,
+      });
       showToast('HOST RESTARTED MISSION');
     }
   }
@@ -931,10 +1117,16 @@ const coop = createCoopNetwork({
       hostStatusEl.classList.toggle('status-linked', isLinked);
       hostStatusEl.classList.toggle('status-error', isErr);
     }
+    if (hostDiagEl && st.diagnostics) {
+      hostDiagEl.textContent = st.diagnostics.summary;
+    }
     if (joinStatusEl && (coop.isGuest() || !joinPanel.classList.contains('hidden'))) {
       joinStatusEl.textContent = st.message;
       joinStatusEl.classList.toggle('status-linked', isLinked);
       joinStatusEl.classList.toggle('status-error', isErr);
+    }
+    if (joinDiagEl && st.diagnostics) {
+      joinDiagEl.textContent = st.diagnostics.summary;
     }
 
     if (st.state === 'DISCONNECTED' && inMatch) {
@@ -960,6 +1152,7 @@ const coop = createCoopNetwork({
     if (isHost) {
       showToast('PARTNER LINKED [CAM-05]');
       coop.sendEvent('FULL_SYNC', {
+        difficulty: activeDifficulty.id,
         world: map.getWorldState(),
         keys: inventory.getKeys(),
         keyShorts: inventory.getKeyShortNames(),
@@ -986,6 +1179,7 @@ function showLobbyMain() {
   overlayTitle.textContent = 'SUB-LEVEL B2';
   lobbyTermDot.className = 'term-dot red';
   lobbyTermText.textContent = 'AXON-TYPE BODYCAM // SUB-LEVEL B2 // STANDBY';
+  diffPickerEl.classList.remove('hidden');
   lobbyMainActions.classList.remove('hidden');
   lobbyPauseActions.classList.add('hidden');
   hostPanel.classList.add('hidden');
@@ -999,6 +1193,8 @@ function showPauseOverlay() {
   lobbyTermText.textContent = coop.isDuo()
     ? `AXON-TYPE BODYCAM // ${coop.getFormattedCode()} // PAUSED`
     : 'AXON-TYPE BODYCAM // SUB-LEVEL B2 // PAUSED';
+  diffPickerEl.classList.add('hidden');
+  turnDrawer.classList.add('hidden');
   lobbyMainActions.classList.add('hidden');
   hostPanel.classList.add('hidden');
   joinPanel.classList.add('hidden');
@@ -1008,6 +1204,7 @@ function showPauseOverlay() {
 }
 
 function openJoinPanel(prefillCode = '') {
+  diffPickerEl.classList.add('hidden');
   lobbyMainActions.classList.add('hidden');
   lobbyPauseActions.classList.add('hidden');
   hostPanel.classList.add('hidden');
@@ -1044,7 +1241,7 @@ function deployAsHost() {
   hudPartnerRow.classList.remove('hidden');
   player.setSpawnPosition(null);
   if (coop.isConnected()) {
-    coop.sendEvent('MATCH_START', {});
+    coop.sendEvent('MATCH_START', { difficulty: activeDifficulty.id });
   }
   audio.unlock();
   audio.setPaused(false);
@@ -1238,10 +1435,24 @@ function createDustMotes() {
 
 const dust = createDustMotes();
 
-// --- Global Utility Hotkeys (P = Debug Panel, R = 512x512 Planar Reflection, M = Mute Audio) ---
+// --- Global Utility Hotkeys (P = Debug, R = Planar Refl, M = Mute, I = Briefing) ---
 window.addEventListener('keydown', (e) => {
   if (e.repeat) return;
-  if (document.activeElement === joinCodeInput) return;
+  const activeTag = document.activeElement?.tagName;
+  if (activeTag === 'INPUT' || activeTag === 'TEXTAREA') return;
+
+  if (e.code === 'KeyI') {
+    if (briefingOpen) {
+      closeBriefing();
+    } else if (!escapeTriggered && !deathTriggered) {
+      openBriefing(inMatch);
+    }
+    return;
+  }
+  if (e.code === 'Escape' && briefingOpen) {
+    closeBriefing();
+    return;
+  }
   if (e.code === 'KeyP') {
     debugPanel.classList.toggle('hidden');
   } else if (e.code === 'KeyR') {
@@ -1268,7 +1479,7 @@ player.onLock(() => {
 });
 
 player.onUnlock(() => {
-  if (escapeTriggered || deathTriggered || !inMatch) return;
+  if (escapeTriggered || deathTriggered || !inMatch || briefingOpen) return;
   // In Duo Co-op, keep network & audio context gently alive so remote updates don't stall
   if (!coop.isDuo()) {
     audio.setPaused(true);
@@ -1349,13 +1560,16 @@ function triggerDeathSequence() {
   escapeFadeEl.classList.remove('active', 'death-fade');
 }
 
-function resetGame({ keepCoop = false, autoDeploy = false } = {}) {
+function resetGame({ keepCoop = false, autoDeploy = false, forcedSpawnIndex = null } = {}) {
   escapeTriggered = false;
   escapeTimer = 0;
   deathTriggered = false;
   deathTimer = 0;
+  briefingOpen = false;
+  briefingOverlayEl.classList.add('hidden');
   localDowned = false;
   localDownedHitFlash = 0;
+  localDownedFovTimer = 0;
   localInElevator = false;
   partnerInElevator = false;
   waitingElevatorToastShown = false;
@@ -1376,7 +1590,8 @@ function resetGame({ keepCoop = false, autoDeploy = false } = {}) {
   pingSystem.reset();
   player.setSpawnPosition(keepCoop && coop.isGuest() ? map.spawnPositionGuest : null);
   player.reset();
-  monster.reset();
+  monster.reset({ forcedSpawnIndex });
+  applyDifficultyPreset(activeDifficulty.id);
   audio.reset();
   audio.setDeadAirStatic(false);
   postfx.reset();
@@ -1421,8 +1636,12 @@ function resetGame({ keepCoop = false, autoDeploy = false } = {}) {
 function handlePlayAgainClick() {
   if (coop.isGuest()) return;
   if (coop.isHost() && coop.isConnected()) {
-    coop.sendEvent('RESET_GAME', {});
     resetGame({ keepCoop: true, autoDeploy: true });
+    const nextSpawnIdx = monster.getState().spawnIndex;
+    coop.sendEvent('RESET_GAME', {
+      difficulty: activeDifficulty.id,
+      spawnIndex: nextSpawnIdx,
+    });
     showToast('MISSION RESTARTED (DUO LINK MAINTAINED)');
   } else {
     resetGame({ keepCoop: false, autoDeploy: false });
@@ -1479,7 +1698,7 @@ function updateHUD(dt, rawDt) {
       const ms = monster.getState();
       const dTxt = ms.distanceToNearest < 500 ? `${ms.distanceToNearest.toFixed(1)}m` : '--m';
       const slowTag = ms.speedScale < 0.99 ? ` [SLOW ${Math.round(ms.speedScale * 100)}%]` : '';
-      dbgMonster.textContent = `${ms.state} / ${dTxt}${slowTag}`;
+      dbgMonster.textContent = `${ms.state} / ${dTxt}${slowTag} | SPAWN: ${ms.spawnName} | ${activeDifficulty.label}`;
     }
     fpsFrames = 0;
     fpsAccum = 0;
@@ -1652,11 +1871,12 @@ function animate() {
       monster.updateRemoteVisuals(dt, elapsed, player.position);
     }
   } else if (
-    (inMatch && !escapeTriggered && !deathTriggered) ||
+    (inMatch && !briefingOpen && !escapeTriggered && !deathTriggered) ||
     (deathTriggered && deathOverlayEl.classList.contains('hidden')) ||
     inspectPreset === 'monster' ||
     inspectPreset === 'monster_emp' ||
-    inspectPreset === 'stealth'
+    inspectPreset === 'stealth' ||
+    inspectPreset === 'jumpscare'
   ) {
     monster.update(dt, elapsed);
   }
@@ -1676,20 +1896,20 @@ function animate() {
     active: inMatch && !escapeTriggered && !deathTriggered,
   });
 
-  // Bodycam proximity interference + nervous flashlight micro-flicker + downed vignette + jumpscare
+  // Bodycam proximity interference + nervous flashlight micro-flicker + downed lunge + killer jumpscare
   if (deathTriggered) {
     deathTimer += dt;
     const t = Math.min(1, deathTimer / JUMPSCARE_DURATION);
 
-    const targetFov = BASE_CAMERA_FOV + (JUMPSCARE_CAMERA_FOV - BASE_CAMERA_FOV) * Math.min(1, t * 2.6);
+    // Punchy FOV snap (72° -> 48°) + lock camera tightly onto exact headBone eyes + multi-axis trauma shake
+    const targetFov = BASE_CAMERA_FOV + (JUMPSCARE_CAMERA_FOV - BASE_CAMERA_FOV) * Math.min(1, t * 3.2);
     if (Math.abs(camera.fov - targetFov) > 0.05) {
       camera.fov = targetFov;
       camera.updateProjectionMatrix();
     }
 
     monster.getHeadWorldPosition(tmpMonsterHead);
-    tmpMonsterHead.y -= 0.04;
-    const shakeAmt = 0.042 * (1 - t * 0.25);
+    const shakeAmt = 0.036 * (1 - t * 0.2);
     camera.position.set(
       tmpJumpscareBaseCamPos.x + (Math.random() - 0.5) * shakeAmt,
       tmpJumpscareBaseCamPos.y + (Math.random() - 0.5) * shakeAmt,
@@ -1697,13 +1917,18 @@ function animate() {
     );
     tmpLookMat.lookAt(camera.position, tmpMonsterHead, tmpUpVec);
     tmpLookQuat.setFromRotationMatrix(tmpLookMat);
-    camera.quaternion.slerp(tmpLookQuat, 1 - Math.exp(-26 * dt));
+    camera.quaternion.slerp(tmpLookQuat, 1 - Math.exp(-32 * dt));
+    // Fierce roll trauma wobble around lens Z-axis
+    camera.rotateZ(Math.sin(elapsed * 52) * 0.14 * (1 - t * 0.25));
 
-    const strobe = Math.sin(elapsed * 58) > -0.15 ? 1.35 : 0.12;
+    // Rapid dimmed strobe flashlight (0.04..0.22 at 0.62m avoids blowing out face white!) + crimson/white flashes
+    const strobe = Math.sin(elapsed * 60) > -0.15 ? 0.22 : 0.04;
+    const whiteSpike = Math.sin(elapsed * 34) > 0.84 ? 0.16 : 0.0;
     player.setJumpscareFlicker(strobe);
     postfx.setHeartbeatPulse(0);
-    postfx.setGlitch(0.75 + 0.25 * Math.abs(Math.sin(elapsed * 48)));
-    postfx.setDamageFlash(Math.min(1.0, 0.65 + t * 0.55));
+    postfx.setGlitch(0.62 + 0.34 * Math.abs(Math.sin(elapsed * 48)));
+    postfx.setDamageFlash(Math.min(0.85, 0.42 + t * 0.45));
+    postfx.setStrobeWhite(whiteSpike);
 
     if (deathTimer >= JUMPSCARE_DURATION && deathOverlayEl.classList.contains('hidden')) {
       player.releasePointerLock();
@@ -1711,6 +1936,7 @@ function animate() {
       audio.setDeadAirStatic(true);
       postfx.setGlitch(0);
       postfx.setDamageFlash(0);
+      postfx.setStrobeWhite(0);
       postfx.setHeartbeatPulse(0);
       escapeFadeEl.classList.add('death-fade', 'active');
       syncEndingButtons();
@@ -1730,10 +1956,22 @@ function animate() {
     player.setNervousFlicker(0);
     postfx.setGlitch(0);
     postfx.setDamageFlash(0);
+    postfx.setStrobeWhite(0);
     postfx.setHeartbeatPulse(0);
   } else {
+    postfx.setStrobeWhite(0);
     if (localDownedHitFlash > 0) {
-      localDownedHitFlash = Math.max(0, localDownedHitFlash - dt * 1.8);
+      localDownedHitFlash = Math.max(0, localDownedHitFlash - dt * 2.1);
+    }
+    if (localDownedFovTimer > 0) {
+      localDownedFovTimer = Math.max(0, localDownedFovTimer - dt);
+      const lt = Math.sin((localDownedFovTimer / 0.45) * Math.PI);
+      camera.fov = BASE_CAMERA_FOV - lt * 12;
+      camera.updateProjectionMatrix();
+      if (localDownedFovTimer <= 0) {
+        camera.fov = BASE_CAMERA_FOV;
+        camera.updateProjectionMatrix();
+      }
     }
 
     if (localDowned) {
@@ -1764,7 +2002,7 @@ function animate() {
         }
         if (mState.state === 'STUNNED') glitch *= 0.35;
         const pulse = 0.8 + 0.2 * Math.sin(elapsed * 19.0);
-        postfx.setGlitch(glitch * pulse);
+        postfx.setGlitch(Math.min(1.0, glitch * pulse * activeDifficulty.glitchMult));
       } else {
         postfx.setGlitch(0);
       }
@@ -1903,7 +2141,9 @@ window.__BODYCAM__ = {
     heartbeat: audio.getHeartbeatStats(),
     coopRole: coop.getRole(),
     coopConnected: coop.isConnected(),
+    coopDiagnostics: coop.getDiagnostics(),
     roomCode: coop.getFormattedCode(),
+    difficulty: activeDifficulty.id,
   }),
 };
 
@@ -1982,6 +2222,22 @@ if (inspectPreset) {
     setCam(9, 13, 0, 0.02);
     player.requestPlay();
     window.setTimeout(() => triggerDeathSequence(), 350);
+  } else if (inspectPreset === 'jumpscare') {
+    // Live calibrated close-up killer jumpscare inspection (0.62m head-bone distance + moody crimson face strobe)
+    setCam(9, 13, 0, 0.02);
+    player.setFlashlightEnabled(false); // rely on calibrated monster jumpscare face light (zero white blowout!)
+    camera.fov = JUMPSCARE_CAMERA_FOV;
+    camera.updateProjectionMatrix();
+    camera.getWorldDirection(tmpCamForward);
+    monster.ready.then(() => {
+      monster.snapForJumpscare(camera.position, tmpCamForward);
+      monster.getHeadWorldPosition(tmpMonsterHead);
+      camera.lookAt(tmpMonsterHead);
+    });
+  } else if (inspectPreset === 'briefing_board') {
+    // Entry Hall Ops Briefing Board on West solid wall (8, 13)
+    setCam(9, 13, Math.PI / 2, -0.05, 0.25, 0);
+    player.requestPlay();
   }
 }
 

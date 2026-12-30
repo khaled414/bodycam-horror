@@ -1,34 +1,35 @@
 import Peer from 'peerjs';
 
 /**
- * Free Hybrid WebRTC P2P + WSS Relay Duo Co-op Layer (Host-Authoritative, Zero Rented Server)
+ * Cross-Network Duo Co-op Networking Layer (PeerJS WebRTC P2P + Custom localStorage TURN + Free WSS Relay)
  * - SOLO mode never opens any socket or PeerJS connection (100% offline/local).
- * - Readable 4-char uppercase room codes (HOSP-XXXX).
- * - Dual-transport architecture for 100% real-world connection reliability across ALL ISPs/NATs:
- *     1) Primary: PeerJS WebRTC P2P (direct low-latency when home routers allow STUN traversal).
- *     2) Automatic Instant Fallback: Native browser WebSocket MQTT 3.1.1 Relay over TLS
- *        (`wss://broker.emqx.io:8084/mqtt` with failover to `wss://broker.hivemq.com:8884/mqtt`).
- *        Uses standard outbound HTTPS/WSS so Symmetric NAT, CG-NAT, 4G/5G hotspots, and strict
- *        routers NEVER time out or block connections!
- * - ~19 Hz throttled snapshots + immediate reliable discrete game events.
+ * - Accepts `XXXX` or `HOSP-XXXX` (auto-trimmed/uppercased) and `?room=` invite links.
+ * - Strict `conn.open` + explicit `HELLO` / `ACK` handshake before `onPartnerLinked` or snapshots.
+ * - ~3s keepalive ping on BOTH P2P and WSS Relay to prevent NAT idle timeouts.
+ * - Optional local-only TURN relay settings persisted strictly in browser `localStorage` (public-repo safe).
+ * - Live ICE & Signaling Diagnostics (`SIGNALING`, `ICE`, `RTCPeerConnection.getStats()` candidate type
+ *   `host / srflx / relay`, exact PeerJS error type, and ad-blocker/firewall detection).
+ * - Automatic instant failover to free TLS WebSocket MQTT Relay (`wss://broker.emqx.io:8084/mqtt` /
+ *   `wss://broker.hivemq.com:8884/mqtt`) if direct P2P stalls on strict/symmetric CG-NAT networks.
  */
 
 const PEER_ID_PREFIX = 'uj-bodycam-';
 const RELAY_TOPIC_PREFIX = 'uj-bodycam-v4/';
+const TURN_STORAGE_KEY = 'bodycam_turn_config_v1';
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const SNAPSHOT_INTERVAL_MS = 52; // ~19.2 Hz
-const P2P_GRACE_BEFORE_RELAY_MS = 1800; // Prefer direct P2P if it wins within 1.8s; otherwise promote WSS Relay immediately!
-const CONNECT_TIMEOUT_MS = 14000;
-const RELAY_HEARTBEAT_TIMEOUT_MS = 7500;
+const KEEPALIVE_INTERVAL_MS = 3000; // 3s keepalive prevents NAT timeouts
+const P2P_GRACE_BEFORE_RELAY_MS = 2200;
+const SIGNALING_BLOCK_WARN_MS = 4500;
+const CONNECT_TIMEOUT_MS = 16000;
+const RELAY_HEARTBEAT_TIMEOUT_MS = 9500;
 
-const STUN_CONFIG = {
-  iceServers: [
-    { urls: 'stun:stun.l.google.com:19302' },
-    { urls: 'stun:stun1.l.google.com:19302' },
-    { urls: 'stun:stun.cloudflare.com:3478' },
-  ],
-  iceCandidatePoolSize: 2,
-};
+const BASE_STUN_SERVERS = [
+  { urls: 'stun:stun.l.google.com:19302' },
+  { urls: 'stun:stun1.l.google.com:19302' },
+  { urls: 'stun:stun2.l.google.com:19302' },
+  { urls: 'stun:stun.cloudflare.com:3478' },
+];
 
 const WSS_RELAY_ENDPOINTS = [
   'wss://broker.emqx.io:8084/mqtt',
@@ -38,9 +39,67 @@ const WSS_RELAY_ENDPOINTS = [
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 
+// --- Public-Repo-Safe localStorage TURN Config Helpers ---
+export function getTurnConfig() {
+  try {
+    const raw = window.localStorage.getItem(TURN_STORAGE_KEY);
+    if (!raw) return { url: '', username: '', credential: '' };
+    const parsed = JSON.parse(raw);
+    return {
+      url: typeof parsed.url === 'string' ? parsed.url.trim() : '',
+      username: typeof parsed.username === 'string' ? parsed.username.trim() : '',
+      credential: typeof parsed.credential === 'string' ? parsed.credential.trim() : '',
+    };
+  } catch {
+    return { url: '', username: '', credential: '' };
+  }
+}
+
+export function saveTurnConfig({ url = '', username = '', credential = '' } = {}) {
+  const clean = {
+    url: String(url).trim(),
+    username: String(username).trim(),
+    credential: String(credential).trim(),
+  };
+  try {
+    if (!clean.url) {
+      window.localStorage.removeItem(TURN_STORAGE_KEY);
+    } else {
+      window.localStorage.setItem(TURN_STORAGE_KEY, JSON.stringify(clean));
+    }
+  } catch {
+    // Ignore storage quota/privacy restrictions
+  }
+  return clean;
+}
+
+export function clearTurnConfig() {
+  try {
+    window.localStorage.removeItem(TURN_STORAGE_KEY);
+  } catch {
+    // Ignore
+  }
+  return { url: '', username: '', credential: '' };
+}
+
+function buildPeerRtcConfig() {
+  const iceServers = BASE_STUN_SERVERS.map((s) => ({ ...s }));
+  const turn = getTurnConfig();
+  if (turn.url) {
+    const entry = { urls: turn.url };
+    if (turn.username) entry.username = turn.username;
+    if (turn.credential) entry.credential = turn.credential;
+    iceServers.push(entry);
+  }
+  return {
+    iceServers,
+    iceCandidatePoolSize: 4,
+    iceTransportPolicy: 'all',
+  };
+}
+
 // ============================================================================
-// Lightweight Zero-Dependency Browser WebSocket MQTT 3.1.1 Client (~2 KB)
-// Works over standard TLS WebSockets — bypasses 100% of Symmetric/CG-NAT issues
+// Zero-Dependency Native Browser WebSocket MQTT 3.1.1 Relay Client (~2 KB)
 // ============================================================================
 
 function encodeVarInt(num) {
@@ -81,10 +140,10 @@ function buildMqttPacket(headerByte, bodyParts) {
 
 function buildConnectPacket(clientId) {
   const fixedVarHeader = new Uint8Array([
-    0x00, 0x04, 0x4d, 0x51, 0x54, 0x54, // "MQTT"
-    0x04, // Protocol Level 4 (MQTT 3.1.1)
-    0x02, // Clean Session
-    0x00, 0x1e, // Keep Alive = 30s
+    0x00, 0x04, 0x4d, 0x51, 0x54, 0x54,
+    0x04,
+    0x02,
+    0x00, 0x1e,
   ]);
   return buildMqttPacket(0x10, [fixedVarHeader, encodeMqttStr(clientId)]);
 }
@@ -159,7 +218,6 @@ function createWssRelayClient({ subscribeTopic, onReady, onMessage, onError }) {
         const header = bytes[pos++];
         const pktType = header & 0xf0;
 
-        // Decode variable-length remaining length
         let multiplier = 1;
         let remLen = 0;
         let encodedByte = 0;
@@ -174,7 +232,6 @@ function createWssRelayClient({ subscribeTopic, onReady, onMessage, onError }) {
         if (endPos > bytes.length) return;
 
         if (pktType === 0x20) {
-          // CONNACK
           if (bytes[pos + 1] === 0x00) {
             window.clearTimeout(openTimeout);
             ws.send(buildSubscribePacket(1, subscribeTopic));
@@ -186,23 +243,21 @@ function createWssRelayClient({ subscribeTopic, onReady, onMessage, onError }) {
             }, 18000);
           }
         } else if (pktType === 0x90) {
-          // SUBACK
           if (!ready) {
             ready = true;
             if (typeof onReady === 'function') onReady(url);
           }
         } else if (pktType === 0x30) {
-          // PUBLISH
           const tLen = (bytes[pos] << 8) | bytes[pos + 1];
           let payloadStart = pos + 2 + tLen;
-          if ((header & 0x06) !== 0) payloadStart += 2; // skip packetId if QoS > 0
+          if ((header & 0x06) !== 0) payloadStart += 2;
           if (payloadStart <= endPos) {
             const str = textDecoder.decode(bytes.subarray(payloadStart, endPos));
             try {
               const parsed = JSON.parse(str);
               if (typeof onMessage === 'function') onMessage(parsed);
             } catch {
-              // Ignore malformed payload
+              // Ignore
             }
           }
         }
@@ -260,7 +315,7 @@ function createWssRelayClient({ subscribeTopic, onReady, onMessage, onError }) {
 }
 
 // ============================================================================
-// Public Helpers & Hybrid Co-op Network Controller
+// Room Code Utilities & Main Hybrid Network Controller
 // ============================================================================
 
 export function generateRoomCode(len = 4) {
@@ -305,15 +360,26 @@ export function createCoopNetwork({ onStatus, onSnapshot, onEvent, onPartnerLink
 
   let connected = false;
   let lastSnapshotSentAt = 0;
-  let lastRelayRxAt = 0;
+  let lastRxAt = 0;
   let connectTimer = null;
+  let signalingGuardTimer = null;
   let relayPromoteTimer = null;
   let relayHelloTimer = null;
-  let relayLivenessTimer = null;
+  let keepaliveTimer = null;
   let idRetries = 0;
   let hostRelayReady = false;
   let hostPeerReady = false;
   let guestReceivedRelayWelcome = false;
+  let p2pHelloSent = false;
+
+  // Live Network Diagnostics State
+  const diag = {
+    signaling: 'IDLE', // 'IDLE' | 'CONNECTING' | 'OPEN' | 'BLOCKED' | 'ERROR'
+    iceState: 'NONE', // 'NONE' | 'NEW' | 'CHECKING' | 'CONNECTED' | 'COMPLETED' | 'FAILED' | 'DISCONNECTED'
+    candidateType: '--', // 'host' | 'srflx' | 'prflx' | 'relay' | 'wss-relay'
+    peerError: '',
+    turnConfigured: Boolean(getTurnConfig().url),
+  };
 
   function topicH2G(code) {
     return `${RELAY_TOPIC_PREFIX}${code.toLowerCase()}/h2g`;
@@ -323,17 +389,25 @@ export function createCoopNetwork({ onStatus, onSnapshot, onEvent, onPartnerLink
     return `${RELAY_TOPIC_PREFIX}${code.toLowerCase()}/g2h`;
   }
 
+  function formatDiagLine() {
+    const turnTag = diag.turnConfigured ? 'TURN: CUSTOM' : 'TURN: NONE';
+    const errTag = diag.peerError ? ` | ERR: ${diag.peerError}` : '';
+    return `SIG: ${diag.signaling} | ICE: ${diag.iceState} | PATH: ${diag.candidateType} | ${turnTag}${errTag}`;
+  }
+
   function emitStatus(state, message) {
+    diag.turnConfigured = Boolean(getTurnConfig().url);
     if (typeof onStatus === 'function') {
       onStatus({
         role,
-        state, // 'IDLE' | 'CONNECTING' | 'WAITING' | 'LINKED' | 'ERROR' | 'DISCONNECTED'
+        state,
         message,
         roomCode,
         formattedCode: formatRoomCode(roomCode),
         inviteUrl: buildInviteUrl(roomCode),
         connected,
         transport,
+        diagnostics: { ...diag, summary: formatDiagLine() },
       });
     }
   }
@@ -343,6 +417,10 @@ export function createCoopNetwork({ onStatus, onSnapshot, onEvent, onPartnerLink
       window.clearTimeout(connectTimer);
       connectTimer = null;
     }
+    if (signalingGuardTimer) {
+      window.clearTimeout(signalingGuardTimer);
+      signalingGuardTimer = null;
+    }
     if (relayPromoteTimer) {
       window.clearInterval(relayPromoteTimer);
       relayPromoteTimer = null;
@@ -351,13 +429,14 @@ export function createCoopNetwork({ onStatus, onSnapshot, onEvent, onPartnerLink
       window.clearInterval(relayHelloTimer);
       relayHelloTimer = null;
     }
-    if (relayLivenessTimer) {
-      window.clearInterval(relayLivenessTimer);
-      relayLivenessTimer = null;
+    if (keepaliveTimer) {
+      window.clearInterval(keepaliveTimer);
+      keepaliveTimer = null;
     }
   }
 
   function closePeerOnly() {
+    p2pHelloSent = false;
     if (conn) {
       try {
         conn.close();
@@ -395,8 +474,61 @@ export function createCoopNetwork({ onStatus, onSnapshot, onEvent, onPartnerLink
     hostRelayReady = false;
     hostPeerReady = false;
     guestReceivedRelayWelcome = false;
+    diag.signaling = 'IDLE';
+    diag.iceState = 'NONE';
+    diag.candidateType = '--';
+    diag.peerError = '';
     closeRelayOnly(sendBye);
     closePeerOnly();
+  }
+
+  function inspectPeerCandidateType(dataConn) {
+    const pc = dataConn?.peerConnection;
+    if (!pc || typeof pc.getStats !== 'function') return;
+    pc.getStats()
+      .then((stats) => {
+        let activePair = null;
+        stats.forEach((report) => {
+          if (report.type === 'candidate-pair' && (report.nominated || report.state === 'succeeded')) {
+            activePair = report;
+          }
+        });
+        if (!activePair) return;
+        const localCand = stats.get(activePair.localCandidateId);
+        const remoteCand = stats.get(activePair.remoteCandidateId);
+        const cType =
+          localCand?.candidateType === 'relay' || remoteCand?.candidateType === 'relay'
+            ? 'relay'
+            : localCand?.candidateType || remoteCand?.candidateType || 'host';
+        diag.candidateType = cType;
+        if (connected && transport === 'p2p') {
+          const partnerCam = role === 'host' ? 'CAM-05' : 'CAM-04';
+          emitStatus('LINKED', `PARTNER LINKED [${partnerCam}] [P2P:${cType.toUpperCase()}]`);
+        }
+      })
+      .catch(() => {});
+  }
+
+  function attachIceMonitor(dataConn) {
+    const pc = dataConn?.peerConnection;
+    if (!pc || pc.__bodycamIceMonitored) return;
+    pc.__bodycamIceMonitored = true;
+    diag.iceState = (pc.iceConnectionState || 'NEW').toUpperCase();
+
+    pc.addEventListener('iceconnectionstatechange', () => {
+      const next = (pc.iceConnectionState || 'UNKNOWN').toUpperCase();
+      diag.iceState = next;
+      if (next === 'CONNECTED' || next === 'COMPLETED') {
+        inspectPeerCandidateType(dataConn);
+      } else if (next === 'FAILED' && !connected) {
+        const hint = diag.turnConfigured
+          ? 'ICE FAILED — CHECK TURN CREDENTIALS / USING WSS RELAY'
+          : 'DIRECT P2P BLOCKED (NEEDS TURN) — FAILING OVER TO WSS RELAY';
+        emitStatus('CONNECTING', hint);
+      } else if (!connected) {
+        emitStatus('CONNECTING', `NEGOTIATING WEBRTC (ICE: ${next})...`);
+      }
+    });
   }
 
   function handleDisconnectNotice(reason) {
@@ -404,9 +536,9 @@ export function createCoopNetwork({ onStatus, onSnapshot, onEvent, onPartnerLink
     connected = false;
     transport = 'none';
     remoteSessionId = '';
-    if (relayLivenessTimer) {
-      window.clearInterval(relayLivenessTimer);
-      relayLivenessTimer = null;
+    if (keepaliveTimer) {
+      window.clearInterval(keepaliveTimer);
+      keepaliveTimer = null;
     }
 
     if (role === 'guest') {
@@ -419,42 +551,50 @@ export function createCoopNetwork({ onStatus, onSnapshot, onEvent, onPartnerLink
     }
   }
 
-  function markLinked(chosenTransport) {
+  function startKeepaliveLoop() {
+    if (keepaliveTimer) window.clearInterval(keepaliveTimer);
+    keepaliveTimer = window.setInterval(() => {
+      if (!connected) return;
+      if (transport === 'p2p' && conn && conn.open) {
+        try {
+          conn.send({ k: 'ka', sid: sessionId });
+        } catch {
+          // Ignore
+        }
+      } else if (transport === 'relay' && relay && relay.isReady()) {
+        const outTopic = role === 'host' ? topicH2G(roomCode) : topicG2H(roomCode);
+        relay.publish(outTopic, { k: 'ka', sid: sessionId });
+        if (performance.now() - lastRxAt > RELAY_HEARTBEAT_TIMEOUT_MS) {
+          handleDisconnectNotice(role === 'guest' ? 'HOST CONNECTION LOST' : 'PARTNER TIMED OUT');
+        }
+      }
+    }, KEEPALIVE_INTERVAL_MS);
+  }
+
+  function markLinked(chosenTransport, dataConn = null) {
     if (connected) return;
     clearTimers();
     connected = true;
     transport = chosenTransport;
-    lastRelayRxAt = performance.now();
+    lastRxAt = performance.now();
 
     if (chosenTransport === 'p2p') {
-      // Direct WebRTC P2P won — shut down unused relay socket to keep zero extra traffic
       closeRelayOnly(false);
+      diag.iceState = 'CONNECTED';
+      if (dataConn) inspectPeerCandidateType(dataConn);
     } else if (chosenTransport === 'relay') {
-      // WSS Relay won — shut down pending WebRTC peer cleanly
       closePeerOnly();
-      startRelayLivenessCheck();
+      diag.iceState = 'RELAYED';
+      diag.candidateType = 'wss-relay';
     }
 
+    startKeepaliveLoop();
     const partnerCam = role === 'host' ? 'CAM-05' : 'CAM-04';
-    const viaTag = chosenTransport === 'relay' ? ' [RELAY]' : ' [P2P]';
+    const viaTag = chosenTransport === 'relay' ? ' [WSS RELAY]' : ' [P2P]';
     emitStatus('LINKED', `PARTNER LINKED [${partnerCam}]${viaTag}`);
     if (typeof onPartnerLinked === 'function') {
       onPartnerLinked(role);
     }
-  }
-
-  function startRelayLivenessCheck() {
-    if (relayLivenessTimer) window.clearInterval(relayLivenessTimer);
-    relayLivenessTimer = window.setInterval(() => {
-      if (!connected || transport !== 'relay') return;
-      // Send lightweight keepalive pulse so idle/paused tabs stay alive
-      const outTopic = role === 'host' ? topicH2G(roomCode) : topicG2H(roomCode);
-      if (relay) relay.publish(outTopic, { k: 'ka', sid: sessionId });
-
-      if (performance.now() - lastRelayRxAt > RELAY_HEARTBEAT_TIMEOUT_MS) {
-        handleDisconnectNotice(role === 'guest' ? 'HOST CONNECTION LOST' : 'PARTNER TIMED OUT');
-      }
-    }, 2000);
   }
 
   function dispatchIncomingPacket(msg) {
@@ -466,9 +606,14 @@ export function createCoopNetwork({ onStatus, onSnapshot, onEvent, onPartnerLink
     }
   }
 
-  // --- PeerJS Direct WebRTC Handler ---
+  // --- PeerJS Direct WebRTC Handler (Strict conn.open + HELLO/ACK handshake!) ---
   function attachPeerConnection(dataConn) {
     conn = dataConn;
+    p2pHelloSent = false;
+    attachIceMonitor(dataConn);
+    window.setTimeout(() => {
+      if (!connected && conn === dataConn) attachIceMonitor(dataConn);
+    }, 220);
 
     dataConn.on('open', () => {
       if (connected && transport === 'relay') {
@@ -479,11 +624,43 @@ export function createCoopNetwork({ onStatus, onSnapshot, onEvent, onPartnerLink
         }
         return;
       }
-      markLinked('p2p');
+      attachIceMonitor(dataConn);
+      // Explicit HELLO/ACK handshake before declaring linked or sending FULL_SYNC
+      if (role === 'guest' && !p2pHelloSent) {
+        p2pHelloSent = true;
+        try {
+          dataConn.send({ k: 'p2p_hello', sid: sessionId });
+        } catch {
+          // Ignore
+        }
+      }
     });
 
     dataConn.on('data', (msg) => {
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.k === 'p2p_hello' && role === 'host') {
+        if (connected && transport === 'relay') return;
+        remoteSessionId = msg.sid || 'guest';
+        try {
+          dataConn.send({ k: 'p2p_ack', sid: sessionId });
+        } catch {
+          // Ignore
+        }
+        markLinked('p2p', dataConn);
+        return;
+      }
+      if (msg.k === 'p2p_ack' && role === 'guest') {
+        if (connected && transport === 'relay') return;
+        remoteSessionId = msg.sid || 'host';
+        markLinked('p2p', dataConn);
+        return;
+      }
+      if (msg.k === 'ka') {
+        lastRxAt = performance.now();
+        return;
+      }
       if (transport !== 'p2p') return;
+      lastRxAt = performance.now();
       dispatchIncomingPacket(msg);
     });
 
@@ -494,6 +671,7 @@ export function createCoopNetwork({ onStatus, onSnapshot, onEvent, onPartnerLink
     });
 
     dataConn.on('error', (err) => {
+      diag.peerError = err?.type || 'conn-error';
       console.warn('[Coop] Direct P2P error (WSS relay standby):', err);
       if (transport === 'p2p') {
         conn = null;
@@ -502,20 +680,19 @@ export function createCoopNetwork({ onStatus, onSnapshot, onEvent, onPartnerLink
     });
   }
 
-  // --- Free WSS Relay Message Handler ---
+  // --- Free WSS Relay Message Handler (Explicit HELLO / WELCOME / PROMOTE / ACK) ---
   function handleRelayMessage(msg) {
     if (!msg || typeof msg !== 'object') return;
-    if (msg.sid && msg.sid === sessionId) return; // ignore own echoes
+    if (msg.sid && msg.sid === sessionId) return;
 
     if (msg.k === 'hello' && role === 'host') {
       if (connected && transport === 'p2p') return;
       if (connected && transport === 'relay' && remoteSessionId && msg.sid !== remoteSessionId) {
-        // Room already occupied by another Guest
         relay?.publish(topicH2G(roomCode), { k: 'e', t: 'ROOM_FULL', d: {}, sid: sessionId, to: msg.sid });
         return;
       }
       remoteSessionId = msg.sid || 'guest';
-      lastRelayRxAt = performance.now();
+      lastRxAt = performance.now();
       relay?.publish(topicH2G(roomCode), { k: 'welcome', sid: sessionId, to: remoteSessionId });
       if (msg.promote && !connected) {
         relay?.publish(topicH2G(roomCode), { k: 'promoted', sid: sessionId, to: remoteSessionId });
@@ -527,7 +704,7 @@ export function createCoopNetwork({ onStatus, onSnapshot, onEvent, onPartnerLink
     if (msg.k === 'welcome' && role === 'guest') {
       if (msg.to && msg.to !== sessionId) return;
       remoteSessionId = msg.sid || 'host';
-      lastRelayRxAt = performance.now();
+      lastRxAt = performance.now();
       guestReceivedRelayWelcome = true;
       return;
     }
@@ -535,7 +712,7 @@ export function createCoopNetwork({ onStatus, onSnapshot, onEvent, onPartnerLink
     if (msg.k === 'promote' && role === 'host') {
       if (!connected && (!remoteSessionId || msg.sid === remoteSessionId)) {
         remoteSessionId = msg.sid || 'guest';
-        lastRelayRxAt = performance.now();
+        lastRxAt = performance.now();
         relay?.publish(topicH2G(roomCode), { k: 'promoted', sid: sessionId, to: remoteSessionId });
         markLinked('relay');
       }
@@ -544,7 +721,7 @@ export function createCoopNetwork({ onStatus, onSnapshot, onEvent, onPartnerLink
 
     if (msg.k === 'promoted' && role === 'guest') {
       if (msg.to && msg.to !== sessionId) return;
-      lastRelayRxAt = performance.now();
+      lastRxAt = performance.now();
       if (!connected) markLinked('relay');
       return;
     }
@@ -557,9 +734,7 @@ export function createCoopNetwork({ onStatus, onSnapshot, onEvent, onPartnerLink
     }
 
     if (msg.k === 'ka') {
-      if (connected && transport === 'relay') {
-        lastRelayRxAt = performance.now();
-      }
+      if (connected && transport === 'relay') lastRxAt = performance.now();
       return;
     }
 
@@ -570,7 +745,7 @@ export function createCoopNetwork({ onStatus, onSnapshot, onEvent, onPartnerLink
     }
 
     if (connected && transport === 'relay') {
-      lastRelayRxAt = performance.now();
+      lastRxAt = performance.now();
       dispatchIncomingPacket(msg);
     }
   }
@@ -588,6 +763,10 @@ export function createCoopNetwork({ onStatus, onSnapshot, onEvent, onPartnerLink
     roomCode = code;
     hostRelayReady = false;
     hostPeerReady = false;
+    diag.signaling = 'CONNECTING';
+    diag.iceState = 'NEW';
+    diag.candidateType = '--';
+    diag.peerError = '';
     const peerId = `${PEER_ID_PREFIX}${code.toLowerCase()}`;
     emitStatus('CONNECTING', `OPENING ROOM ${formatRoomCode(code)}...`);
 
@@ -597,11 +776,25 @@ export function createCoopNetwork({ onStatus, onSnapshot, onEvent, onPartnerLink
       }
     };
 
-    // 1) Open WSS Relay listener (guarantees 100% traversal through strict NATs/ISPs!)
+    // Detect if 0.peerjs.com signaling WebSocket is blocked by ad-blocker / DNS filter / firewall
+    signalingGuardTimer = window.setTimeout(() => {
+      if (!hostPeerReady && role === 'host' && !connected) {
+        diag.signaling = hostRelayReady ? 'WSS-ONLY' : 'BLOCKED';
+        emitStatus(
+          hostRelayReady ? 'WAITING' : 'CONNECTING',
+          hostRelayReady
+            ? `WAITING (${formatRoomCode(roomCode)}) — PEERJS BLOCKED, WSS RELAY ACTIVE`
+            : 'SIGNALING SLOW/BLOCKED (CHECK AD-BLOCKER / FIREWALL)...'
+        );
+      }
+    }, SIGNALING_BLOCK_WARN_MS);
+
+    // 1) Open free WSS Relay listener (traverses 100% of strict NATs/ISPs)
     relay = createWssRelayClient({
       subscribeTopic: topicG2H(code),
       onReady: () => {
         hostRelayReady = true;
+        if (diag.signaling !== 'OPEN') diag.signaling = 'WSS-READY';
         announceWaiting();
       },
       onMessage: handleRelayMessage,
@@ -610,16 +803,21 @@ export function createCoopNetwork({ onStatus, onSnapshot, onEvent, onPartnerLink
       },
     });
 
-    // 2) Open direct PeerJS WebRTC listener in parallel (lowest latency on open routers)
+    // 2) Open PeerJS WebRTC listener with STUN + optional localStorage TURN
     try {
       peer = new Peer(peerId, {
         debug: 0,
         pingInterval: 5000,
-        config: STUN_CONFIG,
+        config: buildPeerRtcConfig(),
       });
 
       peer.on('open', () => {
         hostPeerReady = true;
+        diag.signaling = 'OPEN';
+        if (signalingGuardTimer) {
+          window.clearTimeout(signalingGuardTimer);
+          signalingGuardTimer = null;
+        }
         announceWaiting();
       });
 
@@ -635,17 +833,23 @@ export function createCoopNetwork({ onStatus, onSnapshot, onEvent, onPartnerLink
           }
           return;
         }
+        emitStatus('CONNECTING', 'PARTNER JOINING — NEGOTIATING ICE...');
         attachPeerConnection(incoming);
       });
 
       peer.on('error', (err) => {
+        diag.peerError = err?.type || 'peer-error';
         if (err && err.type === 'unavailable-id' && idRetries < 3 && !hostRelayReady) {
           idRetries += 1;
           cleanup(false);
           startHostRoom(generateRoomCode(4));
           return;
         }
+        if (err?.type === 'network' || err?.type === 'server-error' || err?.type === 'socket-error') {
+          diag.signaling = 'BLOCKED';
+        }
         console.warn('[Coop] Host PeerJS warning (WSS relay active):', err);
+        announceWaiting();
       });
 
       peer.on('disconnected', () => {
@@ -653,11 +857,12 @@ export function createCoopNetwork({ onStatus, onSnapshot, onEvent, onPartnerLink
           try {
             peer.reconnect();
           } catch {
-            // Relay stays active
+            // WSS relay stays active
           }
         }
       });
     } catch (err) {
+      diag.peerError = 'init-failed';
       console.warn('[Coop] PeerJS init skipped (using WSS relay):', err);
     }
   }
@@ -675,10 +880,15 @@ export function createCoopNetwork({ onStatus, onSnapshot, onEvent, onPartnerLink
     roomCode = clean;
     sessionId = `g_${Math.random().toString(36).slice(2, 10)}`;
     guestReceivedRelayWelcome = false;
-    const targetPeerId = `${PEER_ID_PREFIX}${clean.toLowerCase()}`;
-    emitStatus('CONNECTING', `LINKING TO ${formatRoomCode(clean)}...`);
+    diag.signaling = 'CONNECTING';
+    diag.iceState = 'NEW';
+    diag.candidateType = '--';
+    diag.peerError = '';
 
-    // 1) Start WSS Relay handshake immediately (works through 100% of firewalls & CG-NATs)
+    const targetPeerId = `${PEER_ID_PREFIX}${clean.toLowerCase()}`;
+    emitStatus('CONNECTING', `SIGNALING ${formatRoomCode(clean)}...`);
+
+    // 1) Start WSS Relay handshake immediately
     relay = createWssRelayClient({
       subscribeTopic: topicH2G(clean),
       onReady: () => {
@@ -692,7 +902,7 @@ export function createCoopNetwork({ onStatus, onSnapshot, onEvent, onPartnerLink
           });
         };
         sendHello();
-        relayHelloTimer = window.setInterval(sendHello, 900);
+        relayHelloTimer = window.setInterval(sendHello, 850);
       },
       onMessage: handleRelayMessage,
       onError: (err) => {
@@ -700,17 +910,30 @@ export function createCoopNetwork({ onStatus, onSnapshot, onEvent, onPartnerLink
       },
     });
 
-    // 2) Start direct PeerJS WebRTC in parallel (unless forceRelayOnly)
+    // 2) Start PeerJS WebRTC (with STUN + optional localStorage TURN) unless forceRelayOnly
     if (!forceRelayOnly) {
+      signalingGuardTimer = window.setTimeout(() => {
+        if (!connected && role === 'guest' && diag.signaling === 'CONNECTING') {
+          diag.signaling = 'BLOCKED';
+          emitStatus('CONNECTING', 'PEERJS BLOCKED (AD-BLOCKER/DNS?) — USING WSS RELAY...');
+        }
+      }, SIGNALING_BLOCK_WARN_MS);
+
       try {
         peer = new Peer({
           debug: 0,
           pingInterval: 5000,
-          config: STUN_CONFIG,
+          config: buildPeerRtcConfig(),
         });
 
         peer.on('open', () => {
           if (!peer || connected || role !== 'guest') return;
+          diag.signaling = 'OPEN';
+          if (signalingGuardTimer) {
+            window.clearTimeout(signalingGuardTimer);
+            signalingGuardTimer = null;
+          }
+          emitStatus('CONNECTING', `ICE NEGOTIATING ${formatRoomCode(clean)}...`);
           const dataConn = peer.connect(targetPeerId, {
             reliable: true,
             serialization: 'json',
@@ -719,35 +942,39 @@ export function createCoopNetwork({ onStatus, onSnapshot, onEvent, onPartnerLink
         });
 
         peer.on('error', (err) => {
-          // Do NOT fail immediately — let WSS Relay complete the connection!
-          console.warn('[Coop] Guest PeerJS warning (WSS relay active):', err);
+          diag.peerError = err?.type || 'peer-error';
+          if (err?.type === 'network' || err?.type === 'server-error' || err?.type === 'socket-error') {
+            diag.signaling = 'BLOCKED';
+          }
+          console.warn('[Coop] Guest PeerJS warning (WSS relay standby):', err);
         });
       } catch (err) {
+        diag.peerError = 'init-failed';
         console.warn('[Coop] Guest PeerJS skipped (using WSS relay):', err);
       }
     }
 
-    // 3) After 1.8s grace: if direct P2P hasn't opened yet, promote WSS Relay as soon as Host replied!
+    // 3) If direct/TURN WebRTC hasn't linked after 2.2s and Host responded on WSS Relay -> promote immediately!
     relayPromoteTimer = window.setInterval(() => {
       if (connected || role !== 'guest') {
         if (relayPromoteTimer) window.clearInterval(relayPromoteTimer);
         return;
       }
       if (guestReceivedRelayWelcome && relay && relay.isReady()) {
-        emitStatus('CONNECTING', `NAT DETECTED — LINKING VIA SECURE WSS RELAY...`);
+        emitStatus('CONNECTING', 'STRICT NAT — LINKING VIA SECURE WSS RELAY...');
         relay.publish(topicG2H(clean), { k: 'promote', sid: sessionId });
       }
-    }, forceRelayOnly ? 250 : P2P_GRACE_BEFORE_RELAY_MS);
+    }, forceRelayOnly ? 220 : P2P_GRACE_BEFORE_RELAY_MS);
 
-    // 4) Clear timeout if Host room is genuinely closed or code is wrong
+    // 4) Clear diagnostic timeout if Host tab is closed or unreachable on both transports
     connectTimer = window.setTimeout(() => {
       if (!connected) {
+        const turnAdvice = !diag.turnConfigured && diag.iceState === 'FAILED'
+          ? ' (STRICT NAT — ADD CUSTOM TURN IN NETWORK SETTINGS)'
+          : ' — VERIFY HOST TAB IS OPEN';
         cleanup(false);
         role = 'solo';
-        emitStatus(
-          'ERROR',
-          `ROOM NOT FOUND (${formatRoomCode(clean)}) — VERIFY HOST TAB IS OPEN`
-        );
+        emitStatus('ERROR', `ROOM UNREACHABLE (${formatRoomCode(clean)})${turnAdvice}`);
       }
     }, CONNECT_TIMEOUT_MS);
 
@@ -807,6 +1034,7 @@ export function createCoopNetwork({ onStatus, onSnapshot, onEvent, onPartnerLink
     sendEvent,
     getRole: () => role,
     getTransport: () => transport,
+    getDiagnostics: () => ({ ...diag, summary: formatDiagLine() }),
     isHost: () => role === 'host',
     isGuest: () => role === 'guest',
     isDuo: () => role === 'host' || role === 'guest',

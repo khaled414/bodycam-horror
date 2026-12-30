@@ -1156,8 +1156,8 @@ export function createBasementMap(scene, { maxAnisotropy = 8, onAssetLoaded = nu
   // 7) Exit Elevator Shaft (9, 0) + Power Status & Call Button Panel + Walk-in Escape Trigger
   const elevator = buildExitElevator(root, materials, makeGlowSprite, addStaticBoxCollider, dynamicDoorColliders);
 
-  // 8) Room & Corridor Mount Anchors + GENERATOR Fuse Panel / Fuel Inlet / Start Lever / Battery Charger
-  const { anchors: propAnchors, batteryCharger, generator } = buildRoomAndCorridorStructure(
+  // 8) Room & Corridor Mount Anchors + GENERATOR Fuse Panel / Fuel Inlet / Start Lever / Battery Charger / Briefing Board
+  const { anchors: propAnchors, batteryCharger, generator, briefingBoard } = buildRoomAndCorridorStructure(
     root,
     materials,
     addStaticBoxCollider,
@@ -1584,6 +1584,20 @@ export function createBasementMap(scene, { maxAnisotropy = 8, onAssetLoaded = nu
     }
   }
 
+  let activeDifficultyId = 'operative';
+
+  function applyDifficulty(diffId = 'operative') {
+    activeDifficultyId = diffId;
+    for (let i = 0; i < pickups.length; i++) {
+      const p = pickups[i];
+      let disabled = false;
+      if (p.recruitOnly && diffId !== 'recruit') disabled = true;
+      if (p.nightmareRemoved && diffId === 'nightmare') disabled = true;
+      p.setDifficultyDisabled(disabled);
+    }
+  }
+  applyDifficulty('operative');
+
   function reset() {
     powerRestored = false;
     powerRamp = 0;
@@ -1603,6 +1617,7 @@ export function createBasementMap(scene, { maxAnisotropy = 8, onAssetLoaded = nu
     elevator.reset();
     for (let i = 0; i < doors.length; i++) doors[i].reset();
     for (let i = 0; i < pickups.length; i++) pickups[i].reset();
+    applyDifficulty(activeDifficultyId);
     for (const fn of powerListeners) fn(false);
   }
 
@@ -1624,8 +1639,10 @@ export function createBasementMap(scene, { maxAnisotropy = 8, onAssetLoaded = nu
     elevator,
     generator,
     batteryCharger,
+    briefingBoard,
     pickups,
     propsReady,
+    applyDifficulty,
     isPowerRestored: () => powerRestored,
     getPowerRamp: () => powerRamp,
     onPowerRestored: (fn) => powerListeners.push(fn),
@@ -2793,6 +2810,62 @@ function buildRoomAndCorridorStructure(root, materials, addStaticBoxCollider, ma
       root.add(tile1, tile2, chunk);
     }
 
+    // Tactile Wall-Mounted Entry Hall Ops Briefing Clipboard / Notice Board on solid West wall (8, 13)
+    const briefingMount = createSolidWallMount({
+      openCol: 9,
+      openRow: 13,
+      wallFace: 'west',
+      mountY: 1.44,
+      slideAlong: 0.1,
+      embed: 0.012,
+      label: 'entry-briefing-board',
+    });
+    const boardGroup = new THREE.Group();
+    const boardFrame = new THREE.Mesh(new THREE.BoxGeometry(0.86, 0.62, 0.036), materials.propKit.darkSteel);
+    boardFrame.position.z = 0.018;
+    const boardBacking = new THREE.Mesh(new THREE.BoxGeometry(0.78, 0.54, 0.016), materials.propKit.cork);
+    boardBacking.position.z = 0.034;
+    const boardTitleTex = createSignTexture('OPS BRIEFING [E]', {
+      bg: '#16201c',
+      fg: '#dfeee5',
+      border: '#5a786b',
+      accent: '#274236',
+    });
+    const boardHeader = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.74, 0.16),
+      new THREE.MeshStandardMaterial({ map: boardTitleTex, roughness: 0.68, metalness: 0.12 })
+    );
+    boardHeader.position.set(0, 0.17, 0.045);
+    const sheetL = new THREE.Mesh(new THREE.PlaneGeometry(0.28, 0.3), materials.propKit.agedPaper);
+    sheetL.position.set(-0.18, -0.07, 0.044);
+    sheetL.rotation.z = 0.04;
+    const sheetR = new THREE.Mesh(new THREE.PlaneGeometry(0.28, 0.3), materials.propKit.agedPaper);
+    sheetR.position.set(0.17, -0.08, 0.044);
+    sheetR.rotation.z = -0.05;
+    const clipBar = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.032, 0.018), materials.propKit.wornChrome);
+    clipBar.position.set(-0.18, 0.075, 0.05);
+    const ledMat = new THREE.MeshStandardMaterial({
+      color: 0x3b2a08,
+      emissive: 0xe6a832,
+      emissiveIntensity: 1.55,
+      roughness: 0.25,
+    });
+    const ledBulb = new THREE.Mesh(new THREE.SphereGeometry(0.018, 8, 8), ledMat);
+    ledBulb.position.set(0.35, 0.24, 0.046);
+    const ledSprite = makeGlowSprite(0xf0b23a, 0.28, 0.42);
+    ledSprite.position.set(0.35, 0.24, 0.07);
+    boardGroup.add(boardFrame, boardBacking, boardHeader, sheetL, sheetR, clipBar, ledBulb, ledSprite);
+    boardGroup.traverse((o) => {
+      if (o.isMesh) {
+        o.castShadow = false;
+        o.receiveShadow = true;
+      }
+    });
+    briefingMount.add(boardGroup);
+    const briefingWorldPos = new THREE.Vector3();
+    briefingMount.getWorldPosition(briefingWorldPos);
+    anchors.briefingBoard = { worldPos: briefingWorldPos };
+
     // Painted Directional Corridor Signs
     const dirSignSpecs = [
       { text: '← SECURITY   ELEVATOR ↑', col: 8, row: 11, face: 'south' },
@@ -2825,7 +2898,12 @@ function buildRoomAndCorridorStructure(root, materials, addStaticBoxCollider, ma
     }
   }
 
-  return { anchors, batteryCharger: anchors.batteryCharger, generator: anchors.generator };
+  return {
+    anchors,
+    batteryCharger: anchors.batteryCharger,
+    generator: anchors.generator,
+    briefingBoard: anchors.briefingBoard,
+  };
 }
 
 /**
@@ -3067,16 +3145,34 @@ function buildPickups(root, materials, makeGlowSprite) {
       z: examTrayPos.z,
     },
 
-    // 4 Carryable Spare Batteries (added to Slot 1 on pickup!)
-    { id: 'battery-entry', type: 'battery', label: 'Spare Battery', x: entryBatPos.x, y: 0.72, z: entryBatPos.z },
+    // 4 Carryable Spare Batteries (NIGHTMARE hides battery-entry; RECRUIT adds battery-recruit-extra!)
+    { id: 'battery-entry', type: 'battery', label: 'Spare Battery', x: entryBatPos.x, y: 0.72, z: entryBatPos.z, nightmareRemoved: true },
     { id: 'battery-security', type: 'battery', label: 'Spare Battery', x: secSwCabPos.x, y: 0.88, z: secSwCabPos.z },
     { id: 'battery-storage', type: 'battery', label: 'Spare Battery', x: storBatCratePos.x, y: 0.8, z: storBatCratePos.z },
     { id: 'battery-corridor', type: 'battery', label: 'Spare Battery', x: westCorridorBatPos.x, y: 0.82, z: westCorridorBatPos.z },
+    {
+      id: 'battery-recruit-extra',
+      type: 'battery',
+      label: 'Spare Battery',
+      x: gridToWorld(10, 14, 0).x + 0.45,
+      y: 0.16,
+      z: gridToWorld(10, 14, 0).z + 0.85,
+      recruitOnly: true,
+    },
 
-    // 3 EMP Flare Pickups (plus 1 starting in Slot 2!)
+    // 3 EMP Flare Pickups (+1 RECRUIT bonus; NIGHTMARE hides emp-storage)
     { id: 'emp-exam', type: 'emp_flare', label: 'EMP Flare', x: examFlarePos.x, y: 0.92, z: examFlarePos.z },
     { id: 'emp-generator', type: 'emp_flare', label: 'EMP Flare', x: genFlarePos.x, y: 0.98, z: genFlarePos.z },
-    { id: 'emp-storage', type: 'emp_flare', label: 'EMP Flare', x: storFlarePos.x, y: 0.99, z: storFlarePos.z },
+    { id: 'emp-storage', type: 'emp_flare', label: 'EMP Flare', x: storFlarePos.x, y: 0.99, z: storFlarePos.z, nightmareRemoved: true },
+    {
+      id: 'emp-recruit-extra',
+      type: 'emp_flare',
+      label: 'EMP Flare',
+      x: gridToWorld(2, 14, 0).x,
+      y: 0.16,
+      z: gridToWorld(2, 14, 0).z + 0.75,
+      recruitOnly: true,
+    },
 
     // 5 Heavy Glass Decoy Bottle Pickups (Slot 3)
     { id: 'bottle-entry', type: 'bottle', label: 'Glass Bottle', x: entryBottlePos.x, y: 0.16, z: entryBottlePos.z },
@@ -3146,6 +3242,9 @@ function buildPickups(root, materials, makeGlowSprite) {
       sprite,
       baseSpriteOpacity: spriteOpacity,
       phase: idx * 1.15,
+      recruitOnly: Boolean(spec.recruitOnly),
+      nightmareRemoved: Boolean(spec.nightmareRemoved),
+      difficultyDisabled: false,
       collected: false,
       collect() {
         if (this.collected) return;
@@ -3153,10 +3252,18 @@ function buildPickups(root, materials, makeGlowSprite) {
         this.mesh.visible = false;
         this.sprite.visible = false;
       },
+      setDifficultyDisabled(flag) {
+        this.difficultyDisabled = Boolean(flag);
+        if (this.difficultyDisabled) {
+          this.collected = true;
+          this.mesh.visible = false;
+          this.sprite.visible = false;
+        }
+      },
       reset() {
-        this.collected = false;
-        this.mesh.visible = true;
-        this.sprite.visible = true;
+        this.collected = this.difficultyDisabled;
+        this.mesh.visible = !this.difficultyDisabled;
+        this.sprite.visible = !this.difficultyDisabled;
         this.mesh.position.y = this.baseY;
       },
     });

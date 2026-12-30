@@ -26,6 +26,7 @@ const BodycamShader = {
     uVignette: { value: 0.34 },
     uGlitch: { value: 0.0 },
     uDamageFlash: { value: 0.0 },
+    uStrobeWhite: { value: 0.0 },
   },
   vertexShader: /* glsl */ `
     varying vec2 vUv;
@@ -44,6 +45,7 @@ const BodycamShader = {
     uniform float uVignette;
     uniform float uGlitch;
     uniform float uDamageFlash;
+    uniform float uStrobeWhite;
 
     varying vec2 vUv;
 
@@ -109,11 +111,14 @@ const BodycamShader = {
       float vig = 1.0 - smoothstep(0.18, 0.88, vigDist) * uVignette;
       col *= vig;
 
-      // Phase 3 damage crimson edge pulse (uDamageFlash = 0 by default)
+      // Phase 3/4 damage crimson edge pulse + jumpscare sensor strobe (0 by default)
       if (uDamageFlash > 0.001) {
         float edgeMask = smoothstep(0.12, 0.72, vigDist);
         vec3 bloodTint = vec3(0.55, 0.03, 0.025);
         col = mix(col, col + bloodTint * (0.45 + edgeMask * 1.1), clamp(uDamageFlash, 0.0, 1.0) * 0.65);
+      }
+      if (uStrobeWhite > 0.001) {
+        col += vec3(0.85, 0.78, 0.74) * clamp(uStrobeWhite, 0.0, 0.65);
       }
 
       gl_FragColor = vec4(col, 1.0);
@@ -204,9 +209,14 @@ export function createBodycamPostFX({ renderer, scene, camera, viewmodelScene, v
     bodycamPass.uniforms.uVignette.value = 0.34 + p * 0.055;
   }
 
+  function setStrobeWhite(amount) {
+    bodycamPass.uniforms.uStrobeWhite.value = Math.max(0, Math.min(0.65, amount));
+  }
+
   function reset() {
     setGlitch(0);
     setDamageFlash(0);
+    setStrobeWhite(0);
     setHeartbeatPulse(0);
     setPowerMode(false);
   }
@@ -232,6 +242,7 @@ export function createBodycamPostFX({ renderer, scene, camera, viewmodelScene, v
     render,
     setGlitch,
     setDamageFlash,
+    setStrobeWhite,
     setHeartbeatPulse,
     setPowerMode,
     reset,

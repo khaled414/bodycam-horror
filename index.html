@@ -62,7 +62,7 @@
             <i class="sig-b4"></i>
           </span>
         </div>
-        <div class="cam-subline">AXON-B2 // CHEST MOUNT 1080P</div>
+        <div class="cam-subline">AXON-B2 // CHEST MOUNT 1080P &middot; <b id="hud-difficulty" class="diff-badge-operative">OPERATIVE</b></div>
         <div id="hud-partner-row" class="partner-status-row hidden">
           <span>PARTNER: <b id="hud-partner-state" class="partner-online">ONLINE</b></span>
           <span class="status-sep">&middot;</span>
@@ -173,7 +173,7 @@
 
       <!-- Bottom-Right: Subtle Keybind Legend -->
       <div class="hud-bottom-right hud-mono controls-hint">
-        1-6 / WHEEL SLOT &middot; LMB USE/THROW &middot; B RELOAD<br />
+        1-6 / WHEEL SLOT &middot; LMB USE/THROW &middot; B RELOAD &middot; I BRIEFING<br />
         F LIGHT &middot; E INTERACT &middot; G PING &middot; M MUTE &middot; P DEBUG &middot; R REFL
       </div>
 
@@ -199,6 +199,7 @@
         </p>
         <div class="escape-stats death-stats hud-mono">
           <div class="stat-row"><span>DEPLOYMENT</span><b id="death-stat-mode">SOLO</b></div>
+          <div class="stat-row"><span>DIFFICULTY</span><b id="death-stat-difficulty">OPERATIVE</b></div>
           <div class="stat-row"><span>TIME SURVIVED</span><b id="death-stat-time">00:00</b></div>
           <div class="stat-row"><span>SECTOR</span><b id="death-stat-sector">CORRIDOR</b></div>
           <div class="stat-row"><span>GEN FUSES</span><b id="death-stat-fuses">0 / 3</b></div>
@@ -226,6 +227,7 @@
         </p>
         <div class="escape-stats hud-mono">
           <div class="stat-row"><span>DEPLOYMENT</span><b id="stat-mode">SOLO</b></div>
+          <div class="stat-row"><span>DIFFICULTY</span><b id="stat-difficulty">OPERATIVE</b></div>
           <div class="stat-row"><span>ELAPSED TIME</span><b id="stat-time">00:00</b></div>
           <div class="stat-row"><span>GENERATOR FUSES</span><b id="stat-fuses">3 / 3</b></div>
           <div class="stat-row"><span>GENERATOR FUEL</span><b id="stat-fuel">FILLED</b></div>
@@ -251,6 +253,19 @@
           Locate keys, 3 fuses, and a Fuel Can to start the basement Generator, restore facility power, and escape via the Exit Elevator.
         </p>
 
+        <!-- Difficulty Preset Selector (Host-authoritative & synced in Duo Co-op) -->
+        <div id="difficulty-picker" class="diff-picker hud-mono">
+          <div class="diff-label-row">
+            <span>DIFFICULTY</span>
+            <span id="diff-desc" class="diff-desc">BALANCED SURVIVAL BASELINE</span>
+          </div>
+          <div class="diff-btn-row">
+            <button type="button" class="diff-btn" data-diff="recruit">RECRUIT</button>
+            <button type="button" class="diff-btn active" data-diff="operative">OPERATIVE</button>
+            <button type="button" class="diff-btn" data-diff="nightmare">NIGHTMARE</button>
+          </div>
+        </div>
+
         <!-- Primary Deployment Mode Buttons (Visible on Initial Lobby) -->
         <div id="lobby-main-actions" class="lobby-actions">
           <button id="btn-solo-deploy" type="button" class="term-btn primary-btn hud-mono">SOLO DEPLOY</button>
@@ -258,12 +273,19 @@
             <button id="btn-host-duo" type="button" class="term-btn hud-mono">HOST DUO</button>
             <button id="btn-join-duo" type="button" class="term-btn hud-mono">JOIN DUO</button>
           </div>
+          <div class="duo-btn-row">
+            <button id="btn-open-briefing" type="button" class="secondary-btn hud-mono">BRIEFING [I]</button>
+            <button id="btn-turn-toggle" type="button" class="secondary-btn hud-mono">NETWORK / TURN</button>
+          </div>
         </div>
 
         <!-- Pause Mode Actions (Visible Only When Paused Mid-Run) -->
         <div id="lobby-pause-actions" class="lobby-actions hidden">
           <button id="btn-resume-feed" type="button" class="term-btn primary-btn hud-mono">RESUME FEED</button>
-          <button id="btn-pause-leave" type="button" class="secondary-btn hud-mono hidden">LEAVE DUO ROOM</button>
+          <div class="duo-btn-row">
+            <button id="btn-pause-briefing" type="button" class="secondary-btn hud-mono">BRIEFING [I]</button>
+            <button id="btn-pause-leave" type="button" class="secondary-btn hud-mono hidden">LEAVE DUO ROOM</button>
+          </div>
         </div>
 
         <!-- HOST DUO Room Panel -->
@@ -274,6 +296,7 @@
             <button id="btn-copy-invite" type="button" class="mini-btn hud-mono">COPY INVITE LINK</button>
           </div>
           <div id="host-status" class="coop-status">INITIALIZING P2P ROOM...</div>
+          <div id="host-diag" class="coop-diag">SIG: IDLE | ICE: NONE | PATH: --</div>
           <div class="coop-panel-btns">
             <button id="btn-host-start" type="button" class="term-btn primary-btn hud-mono">DEPLOY MISSION</button>
             <button id="btn-host-cancel" type="button" class="secondary-btn hud-mono">BACK</button>
@@ -295,8 +318,29 @@
             <button id="btn-join-connect" type="button" class="term-btn primary-btn hud-mono">CONNECT</button>
           </div>
           <div id="join-status" class="coop-status">ENTER PARTNER ROOM CODE</div>
+          <div id="join-diag" class="coop-diag">SIG: IDLE | ICE: NONE | PATH: --</div>
           <div class="coop-panel-btns">
             <button id="btn-join-cancel" type="button" class="secondary-btn hud-mono">BACK</button>
+          </div>
+        </div>
+
+        <!-- Collapsible Local-Only TURN Relay Settings Drawer (stored strictly in browser localStorage) -->
+        <div id="turn-drawer" class="turn-drawer hidden hud-mono">
+          <div class="turn-header">
+            <span>CUSTOM TURN RELAY (LOCAL BROWSER ONLY)</span>
+            <b id="turn-badge" class="turn-badge">NONE</b>
+          </div>
+          <div class="turn-note">
+            Optional: add free Metered/Turnix TURN credentials if strict ISP firewalls block P2P. Saved only in your browser localStorage.
+          </div>
+          <input id="turn-url" type="text" placeholder="turn:a.relay.metered.ca:443?transport=tcp" class="turn-input hud-mono" autocomplete="off" spellcheck="false" />
+          <div class="turn-cred-row">
+            <input id="turn-user" type="text" placeholder="USERNAME" class="turn-input hud-mono" autocomplete="off" spellcheck="false" />
+            <input id="turn-cred" type="password" placeholder="CREDENTIAL" class="turn-input hud-mono" autocomplete="off" />
+          </div>
+          <div class="turn-actions">
+            <button id="btn-turn-save" type="button" class="mini-btn hud-mono">SAVE TURN</button>
+            <button id="btn-turn-clear" type="button" class="mini-btn hud-mono">CLEAR</button>
           </div>
         </div>
 
@@ -306,9 +350,9 @@
           <span><b>C / CTRL</b> Crouch</span>
           <span><b>F</b> Flashlight</span>
           <span><b>E</b> Interact / Revive</span>
-          <span><b>G</b> Tactical Ping</span>
-          <span><b>1-6 / WHEEL</b> Slots</span>
-          <span><b>LMB</b> Use / Throw</span>
+          <span><b>G</b> Ping</span>
+          <span><b>I</b> Briefing</span>
+          <span><b>1-6</b> Slots</span>
           <span><b>B</b> Reload</span>
           <span><b>M</b> Mute</span>
           <span><b>P</b> Debug</span>
@@ -320,6 +364,57 @@
             Medicine Cupboard: Medical Modeller (CC Attribution) &middot; Floor Tiles 06: Poly Haven (CC0) &middot; Additional Sketchfab/local 3D assets &amp; MIT libs (Three.js, PeerJS) — see CREDITS.md
           </div>
         </div>
+      </div>
+    </div>
+
+    <!-- Operations Briefing / Controls Terminal Modal (Accessible via Lobby, [I], Pause, or Entry Hall Board) -->
+    <div id="briefing-overlay" class="hidden">
+      <div class="overlay-card briefing-card">
+        <div class="term-bar">
+          <span class="term-dot amber"></span>
+          <span>AXON-TYPE BODYCAM // SUB-LEVEL B2 // OPS BRIEFING · التعليمات</span>
+        </div>
+        <h2 class="briefing-title">FIELD BRIEFING &amp; SURVIVAL MANUAL</h2>
+        <div class="briefing-grid hud-mono">
+          <div class="briefing-section">
+            <h3>1. ESCAPE PROTOCOL · خطة الهروب</h3>
+            <ul>
+              <li><b>EXAM 01:</b> Collect <b>Fuse #1</b> + <b>Storage Key</b>.</li>
+              <li><b>STORAGE (Locked):</b> Unlock with Storage Key → Grab <b>Fuel Can</b>.</li>
+              <li><b>SECURITY &amp; CENTRAL WARD:</b> Collect <b>Generator Key</b> &amp; <b>Fuse #3</b>.</li>
+              <li><b>GENERATOR (Locked):</b> Grab <b>Fuse #2</b>, install <b>3/3 Fuses</b> + pour <b>Fuel</b>, then pull <b>Start Lever</b> to restore power.</li>
+              <li><b>EXIT ELEVATOR:</b> Call powered lift &amp; step inside to extract.</li>
+            </ul>
+          </div>
+          <div class="briefing-section">
+            <h3>2. CONTROLS · التحكم</h3>
+            <ul>
+              <li><b>WASD / SHIFT / C:</b> Move, Sprint, Crouch (quiet &amp; harder to spot).</li>
+              <li><b>F / B:</b> Flashlight ON/OFF &middot; Quick Battery Reload (Slot 1).</li>
+              <li><b>E:</b> Pick up, Open/Close Doors, Revive Partner, Read Board.</li>
+              <li><b>1-6 / WHEEL / LMB:</b> Select Slot &middot; Use Battery / Throw EMP or Bottle.</li>
+              <li><b>G / M / R / P / I:</b> Tactical Ping &middot; Mute &middot; Planar Refl &middot; Debug &middot; Briefing.</li>
+            </ul>
+          </div>
+          <div class="briefing-section">
+            <h3>3. STEALTH &amp; COMBAT · التخفي والمواجهة</h3>
+            <ul>
+              <li><b>Hide in Dark:</b> Cut Flashlight (<b>F</b>) + Crouch (<b>C</b>) to shrink entity sight range down to ~3m.</li>
+              <li><b>BOTTLE (Slot 3):</b> Shatter away from you to lure the entity (18m decoy).</li>
+              <li><b>EMP FLARE (Slot 2):</b> Stuns entity briefly &amp; leaves a 28% speed slow-field.</li>
+              <li><b>Slam Doors:</b> Closing unlocked doors forces the entity to pound before breaching.</li>
+            </ul>
+          </div>
+          <div class="briefing-section">
+            <h3>4. DIFFICULTY &amp; DUO CO-OP · الصعوبة والثنائي</h3>
+            <ul>
+              <li><b>RECRUIT / OPERATIVE / NIGHTMARE:</b> Scales entity speed, sight, EMP stun duration, door bash speed, battery drain &amp; extra pickups.</li>
+              <li><b>DUO DOWNED / REVIVE:</b> If caught while partner lives, crawl clear while partner holds <b>E</b> (2.5s) to revive. Both downed = K.I.A.</li>
+              <li><b>EXTRACTION:</b> All living non-downed operatives must enter the Exit Elevator.</li>
+            </ul>
+          </div>
+        </div>
+        <button id="btn-briefing-close" type="button" class="term-btn primary-btn hud-mono">CLOSE BRIEFING [I / ESC]</button>
       </div>
     </div>
 
